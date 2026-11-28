@@ -257,8 +257,8 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
         case .freeLook:      return .init(x: 0.245, y: 0.48)
         case .speedUp:       return .init(x: 0.075, y: 0.66)
         case .speedDown:     return .init(x: 0.075, y: 0.80)
-        case .leanLeft:      return .init(x: 0.245, y: 0.34)
-        case .leanRight:     return .init(x: 0.320, y: 0.34)
+        case .leanLeft:      return .init(x: 0.245, y: 0.36)
+        case .leanRight:     return .init(x: 0.320, y: 0.36)
         case .slowWalk:      return .init(x: 0.165, y: 0.51)
 
         // Right side (ARK Mobile curved thumb cluster, clear of Hotbar slot 5 even on iPhone SE)
@@ -1757,9 +1757,9 @@ struct ScumArkTouchHUDLayer: View {
         if store.isEnabled && streamControlsVisible {
             GeometryReader { proxy in
                 let topOffsetX = topBarHorizontalOffset(for: proxy)
-                let topRowY: CGFloat = (statsOverlayVisible && statsPosition == .center)
-                    ? max(54, proxy.safeAreaInsets.top + 46)
-                    : max(18, proxy.safeAreaInsets.top + 6)
+                // GeometryReader already begins below safeAreaInsets.top; do not double-add top inset.
+                // Aligns cleanly on the exact same row as OpenNOW's top buttons (y = 22..58pt).
+                let topRowY: CGFloat = (statsOverlayVisible && statsPosition == .center) ? 62 : 24
 
                 ZStack {
                     // 1. High-frequency UIKit Multi-Touch Canvas (receives true safeAreaInsets from proxy)
@@ -1796,7 +1796,7 @@ struct ScumArkTouchHUDLayer: View {
                     if store.isInventoryMouseMode && !store.isEditingLayout {
                         inventoryLeftDock
                             .padding(.leading, max(12, proxy.safeAreaInsets.leading + 10))
-                            .padding(.top, max(70, proxy.safeAreaInsets.top + 60))
+                            .padding(.top, 70)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
 
