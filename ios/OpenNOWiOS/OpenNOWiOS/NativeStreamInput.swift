@@ -942,6 +942,14 @@ final class NativeStreamInputBridge {
         coalesceMouse(dx: dx * 1.35, dy: dy * 1.35)
     }
 
+    /// Sends an unscaled integer relative mouse move over the ordered reliable channel so
+    /// direct-touch cursor anchoring and 1:1 inventory drag-and-drop never suffer acceleration
+    /// distortion or packet loss.
+    func sendRawReliableMouseMove(dx: Int, dy: Int) {
+        guard dx != 0 || dy != 0 else { return }
+        sink?.sendReliableInput(encoder.encodeMouseMove(dx: dx, dy: dy))
+    }
+
     /// Sends one batch of finger updates. Reliable, because a dropped lift leaves a finger stuck
     /// down for the rest of the session and no later packet corrects it.
     @discardableResult
@@ -1869,6 +1877,7 @@ final class NativeStreamInputBridge {
     func attach() {}
     func detach() {}
     func sendTouchMouseMove(dx: CGFloat, dy: CGFloat) {}
+    func sendRawReliableMouseMove(dx: Int, dy: Int) {}
     @discardableResult
     func sendNativeTouch(_ records: [NativeTouchRecord]) -> Bool { false }
     func sendMouseButton(_ button: Int, pressed: Bool) {}

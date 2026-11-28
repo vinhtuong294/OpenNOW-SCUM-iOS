@@ -701,6 +701,10 @@ struct StreamerView: View {
                     statsPosition: coordinator.streamerPreferences.statsPosition,
                     stretchToFill: coordinator.streamerPreferences.stretchStreamToFill,
                     isVpnActive: coordinator.isVpnTunnelActive,
+                    vpnReconnectPromptReady: coordinator.vpnReconnectPromptReady,
+                    touchGeometryProvider: { [weak coordinator] in
+                        coordinator?.currentTouchGeometry() ?? NativeStreamTouchGeometry()
+                    },
                     onToggleStretchToFill: { enabled in
                         coordinator.setStretchStreamToFill(enabled)
                     },
@@ -2693,7 +2697,9 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
     @Published var retryAvailable = false
     @Published var showStatsOverlay = false
     @Published var isVpnTunnelActive = false
+    @Published var vpnReconnectPromptReady = false
     private var vpnAutoReconnectWorkItem: DispatchWorkItem?
+    private var firstMediaConnectedUptime: TimeInterval?
     @Published var controlsPanelVisible = false {
         didSet { inputBridge.setControllerHUDActive(controlsPanelVisible) }
     }
@@ -3305,7 +3311,7 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
     /// What the touch surface needs to map a finger onto the picture. Read at touch time rather
     /// than published, because the zoom transform changes once per frame during a pinch and
     /// nothing in the view hierarchy should re-render for it.
-    fileprivate func currentTouchGeometry() -> NativeStreamTouchGeometry {
+    func currentTouchGeometry() -> NativeStreamTouchGeometry {
         let decoded = renderedVideoSize
         let streamSize = decoded.width > 0 && decoded.height > 0
             ? decoded
@@ -3733,10 +3739,21 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
                     updatedStatus.networkTransport = transport
                     self.deviceStatus = updatedStatus
                 }
-                // Auto-reconnect WebRTC directly when the user turns VPN OFF mid-stream so the stream
-                // immediately drops the old VPN/TURN relay route and uses direct Wi-Fi/5G without losing SCUM.
+                if vpnNowActive && self.vpnReconnectPromptReady {
+                    self.vpnReconnectPromptReady = false
+                }
+                // Combat-safe VPN-off handling:
+                // - Within the first 45s of stream video (menu / loading screen), auto-reconnect immediately.
+                // - After 45s (active gameplay / combat), present a 1-tap green pill so the player chooses
+                //   the safe moment for the 2s WebRTC handover without getting ambushed by Puppets.
                 if wasVpnActive && !vpnNowActive && pathSatisfied && self.mediaTransportConnected {
-                    self.scheduleVpnOffDirectReconnect()
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let connectedSince = self.firstMediaConnectedUptime ?? now
+                    if (now - connectedSince) < 45.0 {
+                        self.scheduleVpnOffDirectReconnect()
+                    } else {
+                        self.vpnReconnectPromptReady = true
+                    }
                 }
             }
         }
@@ -3757,6 +3774,7 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
         guard !stopped, onRetry != nil else { return }
         vpnAutoReconnectWorkItem?.cancel()
         vpnAutoReconnectWorkItem = nil
+        vpnReconnectPromptReady = false
         updateStatus("Reconnecting", detail: reason)
         retry()
     }
@@ -5368,6 +5386,9 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
 
     private func markMediaTransportConnected() {
         mediaTransportConnected = true
+        if firstMediaConnectedUptime == nil {
+            firstMediaConnectedUptime = ProcessInfo.processInfo.systemUptime
+        }
         setAntiAfkEnabled(liveSettings.showAntiAfkIndicator)
         iceDisconnectWorkItem?.cancel()
         iceDisconnectWorkItem = nil

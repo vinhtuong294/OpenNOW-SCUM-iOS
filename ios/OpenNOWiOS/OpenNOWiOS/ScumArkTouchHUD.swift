@@ -197,6 +197,22 @@ final class ScumInputDispatcher {
         inputBridge?.sendTouchMouseMove(dx: dx, dy: dy)
     }
 
+    func sendRawMouseDelta(dx: Int, dy: Int) {
+        guard dx != 0 || dy != 0 else { return }
+        inputBridge?.sendRawReliableMouseMove(dx: dx, dy: dy)
+    }
+
+    /// Anchors the remote Windows cursor to the top-left (0, 0) corner and steps to the exact
+    /// stream pixel over the ordered reliable channel for 1:1 direct finger drag-and-drop.
+    func anchorAndTeleportCursor(to streamPixel: CGPoint) {
+        let targetX = max(0, Int(streamPixel.x.rounded()))
+        let targetY = max(0, Int(streamPixel.y.rounded()))
+        inputBridge?.sendRawReliableMouseMove(dx: -4096, dy: -4096)
+        if targetX != 0 || targetY != 0 {
+            inputBridge?.sendRawReliableMouseMove(dx: targetX, dy: targetY)
+        }
+    }
+
     func scrollWheel(notches: Int) {
         guard notches != 0 else { return }
         inputBridge?.sendMouseWheel(delta: notches * 120)
@@ -379,6 +395,89 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+enum ScumDrivingButtonID: String, CaseIterable, Identifiable {
+    case steerLeft
+    case steerRight
+    case headlights
+    case horn
+    case gas
+    case brakeReverse
+    case handbrake
+    case vehicleInventory
+    case exitVehicle
+    case cameraToggle
+
+    var id: String { rawValue }
+
+    var position: ScumNormalizedPoint {
+        switch self {
+        case .steerLeft:        return .init(x: 0.125, y: 0.73)
+        case .steerRight:       return .init(x: 0.265, y: 0.73)
+        case .headlights:       return .init(x: 0.125, y: 0.48)
+        case .horn:             return .init(x: 0.245, y: 0.48)
+        case .gas:              return .init(x: 0.885, y: 0.66)
+        case .brakeReverse:     return .init(x: 0.755, y: 0.76)
+        case .handbrake:        return .init(x: 0.765, y: 0.50)
+        case .vehicleInventory: return .init(x: 0.640, y: 0.76)
+        case .exitVehicle:      return .init(x: 0.885, y: 0.37)
+        case .cameraToggle:     return .init(x: 0.780, y: 0.35)
+        }
+    }
+
+    var baseDiameter: CGFloat {
+        switch self {
+        case .gas: return 68
+        case .steerLeft, .steerRight: return 62
+        case .brakeReverse: return 56
+        case .handbrake, .exitVehicle: return 44
+        case .headlights, .vehicleInventory: return 42
+        case .horn: return 40
+        case .cameraToggle: return 38
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .steerLeft: return "Trái"
+        case .steerRight: return "Phải"
+        case .headlights: return "Đèn"
+        case .horn: return "Còi"
+        case .gas: return "GA"
+        case .brakeReverse: return "LÙI"
+        case .handbrake: return "P.Tay"
+        case .vehicleInventory: return "Túi"
+        case .exitVehicle: return "Xuống"
+        case .cameraToggle: return "1P/3P"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .steerLeft: return "arrowtriangle.left.fill"
+        case .steerRight: return "arrowtriangle.right.fill"
+        case .headlights: return "lightbulb.max.fill"
+        case .horn: return "speaker.wave.2.fill"
+        case .gas: return "chevron.up.2"
+        case .brakeReverse: return "chevron.down.2"
+        case .handbrake: return "exclamationmark.octagon.fill"
+        case .vehicleInventory: return "backpack.fill"
+        case .exitVehicle: return "rectangle.portrait.and.arrow.right"
+        case .cameraToggle: return "camera.viewfinder"
+        }
+    }
+
+    var accentColor: UIColor {
+        switch self {
+        case .gas: return UIColor(red: 0.22, green: 0.88, blue: 0.54, alpha: 1)
+        case .brakeReverse: return UIColor(red: 0.96, green: 0.34, blue: 0.28, alpha: 1)
+        case .handbrake: return UIColor(red: 0.98, green: 0.74, blue: 0.22, alpha: 1)
+        case .exitVehicle: return UIColor(red: 0.30, green: 0.80, blue: 0.98, alpha: 1)
+        case .vehicleInventory: return UIColor(red: 0.98, green: 0.68, blue: 0.28, alpha: 1)
+        default: return UIColor(white: 0.92, alpha: 1)
+        }
+    }
+}
+
 enum ScumGyroMode: String, Codable, CaseIterable, Identifiable {
     case off
     case adsOnly
@@ -397,6 +496,8 @@ enum ScumGyroMode: String, Codable, CaseIterable, Identifiable {
 struct ScumArkSettings: Codable, Equatable {
     var fpsSensitivity: Double = 1.65
     var mouseSensitivity: Double = 1.90
+    var directFingerLoot: Bool = true
+    var directTouchScale: Double = 1.0
     var invertY: Bool = false
     var hudOpacity: Double = 0.42
     var buttonScale: Double = 0.88
@@ -431,10 +532,11 @@ enum ScumOverlayMode: Equatable {
 
 @MainActor
 final class ScumArkHudStore: ObservableObject {
-    private static let settingsKey = "opennow.scum.arkhud.settings.v3"
+    private static let settingsKey = "opennow.scum.arkhud.settings.v4"
 
     @Published var isEnabled: Bool = false
     @Published var overlayMode: ScumOverlayMode = .fps
+    @Published var isDrivingMode: Bool = false
     @Published var isEditingLayout: Bool = false
     @Published var showExtraDrawer: Bool = false
     @Published var showChatSheet: Bool = false
@@ -447,6 +549,8 @@ final class ScumArkHudStore: ObservableObject {
     @Published var micActive: Bool = false
     @Published var slowWalkActive: Bool = false
     @Published var dragDropHolding: Bool = false
+    @Published var dragLockActive: Bool = false
+    @Published var lockpickHoldingF: Bool = false
     @Published var invShiftActive: Bool = false
     @Published var invCtrlActive: Bool = false
     @Published var toastText: String?
@@ -559,10 +663,26 @@ final class ScumArkHudStore: ObservableObject {
             releaseAllInputs()
             showExtraDrawer = false
             isEditingLayout = false
+            isDrivingMode = false
             isInventoryMouseMode = false
         } else {
             showToast("SCUM ARK HUD: BẬT")
         }
+    }
+
+    func toggleDrivingMode() {
+        isDrivingMode.toggle()
+        overlayMode = .fps
+        showExtraDrawer = false
+        releaseAllInputs()
+        showToast(isDrivingMode ? "🚗 Chế độ Lái xe: BẬT" : "🏃 Chế độ Đi bộ FPS")
+    }
+
+    func toggleDirectFingerLoot() {
+        settings.directFingerLoot.toggle()
+        saveSettings()
+        releaseInventoryStates()
+        showToast(settings.directFingerLoot ? "👆 Chạm Kéo trực tiếp 1:1" : "🖱 Chế độ Rê Chuột (Trackpad)")
     }
 
     func toggleInventoryMouseMode(manual: Bool = true) {
@@ -728,6 +848,31 @@ final class ScumArkHudStore: ObservableObject {
         }
     }
 
+    func setDragLock(_ active: Bool) {
+        guard dragLockActive != active else { return }
+        dragLockActive = active
+        if active {
+            dispatcher.pressMouse(1)
+            showToast("📌 Khóa Kéo: Chạm đích để thả đồ")
+        } else {
+            dispatcher.releaseMouse(1)
+        }
+    }
+
+    func toggleDragLock() {
+        setDragLock(!dragLockActive)
+    }
+
+    func setLockpickHold(_ holding: Bool) {
+        guard lockpickHoldingF != holding else { return }
+        lockpickHoldingF = holding
+        if holding {
+            dispatcher.pressKey(.f)
+        } else {
+            dispatcher.releaseKey(.f)
+        }
+    }
+
     func toggleInvShift() {
         invShiftActive.toggle()
         if invShiftActive { dispatcher.pressKey(.shift) } else { dispatcher.releaseKey(.shift) }
@@ -807,6 +952,8 @@ final class ScumArkHudStore: ObservableObject {
     private func releaseInventoryStates() {
         stopContinuousScroll()
         if dragDropHolding { setDragDropHold(false) }
+        if dragLockActive { setDragLock(false) }
+        if lockpickHoldingF { setLockpickHold(false) }
         if invShiftActive { toggleInvShift() }
         if invCtrlActive { toggleInvCtrl() }
     }
@@ -830,6 +977,8 @@ final class ScumArkHudStore: ObservableObject {
         if micActive { micActive = false }
         if slowWalkActive { slowWalkActive = false }
         if dragDropHolding { dragDropHolding = false }
+        if dragLockActive { dragLockActive = false }
+        if lockpickHoldingF { lockpickHoldingF = false }
         if invShiftActive { invShiftActive = false }
         if invCtrlActive { invCtrlActive = false }
         refreshGyroState()
@@ -868,9 +1017,11 @@ final class ScumArkHudStore: ObservableObject {
 private struct ScumArkTouchSurfaceRepresentable: UIViewRepresentable {
     @ObservedObject var store: ScumArkHudStore
     let safeInsets: EdgeInsets
+    var touchGeometryProvider: (() -> NativeStreamTouchGeometry)?
 
     func makeUIView(context: Context) -> ScumArkTouchCanvasView {
         let view = ScumArkTouchCanvasView(store: store)
+        view.geometryProvider = touchGeometryProvider
         view.hostSafeAreaInsets = UIEdgeInsets(
             top: safeInsets.top,
             left: safeInsets.leading,
@@ -881,6 +1032,7 @@ private struct ScumArkTouchSurfaceRepresentable: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: ScumArkTouchCanvasView, context: Context) {
+        uiView.geometryProvider = touchGeometryProvider
         uiView.hostSafeAreaInsets = UIEdgeInsets(
             top: safeInsets.top,
             left: safeInsets.leading,
@@ -997,19 +1149,109 @@ private final class ScumArkButtonNode: UIView {
     }
 }
 
+private final class ScumDrivingButtonNode: UIView {
+    let buttonID: ScumDrivingButtonID
+    private let bgView = UIView()
+    private let borderLayer = CAShapeLayer()
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+
+    var isHighlightedState = false {
+        didSet { updateAppearance() }
+    }
+
+    init(id: ScumDrivingButtonID) {
+        self.buttonID = id
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+
+        bgView.clipsToBounds = true
+        bgView.isUserInteractionEnabled = false
+        addSubview(bgView)
+
+        iconView.image = UIImage(systemName: id.symbolName)
+        iconView.contentMode = .scaleAspectFit
+        iconView.tintColor = .white
+        iconView.layer.shadowColor = UIColor.black.cgColor
+        iconView.layer.shadowOpacity = 0.75
+        iconView.layer.shadowRadius = 2.0
+        iconView.layer.shadowOffset = CGSize(width: 0, height: 1)
+        addSubview(iconView)
+
+        titleLabel.text = id.title
+        titleLabel.textAlignment = .center
+        titleLabel.textColor = .white
+        titleLabel.font = .systemFont(ofSize: 9.5, weight: .bold)
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.65
+        titleLabel.layer.shadowColor = UIColor.black.cgColor
+        titleLabel.layer.shadowOpacity = 0.85
+        titleLabel.layer.shadowRadius = 1.5
+        titleLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+        addSubview(titleLabel)
+
+        borderLayer.fillColor = UIColor.clear.cgColor
+        borderLayer.lineWidth = 1.1
+        layer.addSublayer(borderLayer)
+
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let d = min(bounds.width, bounds.height)
+        bgView.frame = bounds
+        bgView.layer.cornerRadius = d / 2
+        borderLayer.frame = bounds
+        borderLayer.path = UIBezierPath(ovalIn: bounds.insetBy(dx: 0.75, dy: 0.75)).cgPath
+
+        let iconSize = d * 0.34
+        iconView.frame = CGRect(x: (bounds.width - iconSize) / 2, y: d * 0.17, width: iconSize, height: iconSize)
+        titleLabel.frame = CGRect(x: 3, y: d * 0.56, width: bounds.width - 6, height: d * 0.30)
+    }
+
+    private func updateAppearance() {
+        let accent = buttonID.accentColor
+        if isHighlightedState {
+            borderLayer.lineWidth = 1.6
+            borderLayer.strokeColor = accent.withAlphaComponent(0.95).cgColor
+            bgView.backgroundColor = accent.withAlphaComponent(0.38)
+            iconView.tintColor = .white
+            transform = CGAffineTransform(scaleX: 0.91, y: 0.91)
+        } else {
+            borderLayer.lineWidth = 1.0
+            let isPrimaryPedal = (buttonID == .gas || buttonID == .brakeReverse || buttonID == .steerLeft || buttonID == .steerRight)
+            borderLayer.strokeColor = isPrimaryPedal
+                ? accent.withAlphaComponent(0.56).cgColor
+                : UIColor.white.withAlphaComponent(0.34).cgColor
+            bgView.backgroundColor = UIColor.black.withAlphaComponent(0.30)
+            iconView.tintColor = isPrimaryPedal
+                ? accent.withAlphaComponent(0.94)
+                : UIColor.white.withAlphaComponent(0.90)
+            transform = .identity
+        }
+    }
+}
+
 final class ScumArkTouchCanvasView: UIView {
     private enum TouchRole {
         case joystick(origin: CGPoint)
         case look(lastPoint: CGPoint, startPoint: CGPoint, startTime: TimeInterval, moved: Bool)
         case button(id: ScumHudButtonID, lastPoint: CGPoint)
+        case drivingButton(id: ScumDrivingButtonID)
         case editDrag(id: ScumHudButtonID)
         case trackpad(lastPoint: CGPoint, startPoint: CGPoint, startTime: TimeInterval, moved: Bool)
+        case directTouch(startScreen: CGPoint, startStream: CGPoint, startTime: TimeInterval, moved: Bool, isRepeatTap: Bool)
         case hotbarSlot(key: ScumPCKey)
     }
 
     private let store: ScumArkHudStore
+    var geometryProvider: (() -> NativeStreamTouchGeometry)?
     private var roles: [ObjectIdentifier: TouchRole] = [:]
     private var buttonNodes: [ScumHudButtonID: ScumArkButtonNode] = [:]
+    private var drivingNodes: [ScumDrivingButtonID: ScumDrivingButtonNode] = [:]
     private var hotbarButtons: [(ScumPCKey, UIView, UILabel)] = []
 
     // Dynamic ARK-Mobile Floating Joystick Visuals
@@ -1023,7 +1265,7 @@ final class ScumArkTouchCanvasView: UIView {
     private var tabRadialWorkItem: DispatchWorkItem?
     private var tabRadialHeld = false
 
-    // Two-finger trackpad & 1-finger double-tap-drag tracking (inventory mode)
+    // Inventory Mode: Trackpad & Direct 1:1 Finger Drag-and-Drop tracking
     private var trackpadTouches: [UITouch] = []
     private var lastTwoFingerMidY: CGFloat?
     private var twoFingerMoved = false
@@ -1032,6 +1274,15 @@ final class ScumArkTouchCanvasView: UIView {
     private var lastTrackpadTapTime: TimeInterval = 0
     private var lastTrackpadTapPoint: CGPoint = .zero
     private var oneFingerDragTouchId: ObjectIdentifier?
+
+    // Direct 1:1 Finger Loot state
+    private var directCurrentPixel: (x: Int, y: Int) = (0, 0)
+    private var directDragTouchId: ObjectIdentifier?
+    private var directDragActive = false
+    private var directRightClickTriggered = false
+    private var directHoldRightClickWorkItem: DispatchWorkItem?
+    private var lastDirectTapTime: TimeInterval = 0
+    private var lastDirectTapScreenPoint: CGPoint = .zero
 
     /// Subtle pro trackpad acceleration: pinpoint precision for small tweaks, fast sweep across
     /// Vicinity -> Backpack in a single short thumb flick.
@@ -1045,6 +1296,8 @@ final class ScumArkTouchCanvasView: UIView {
     nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
     private var lastRenderedHotbarFull = false
     private var lastRenderedInventoryMode = false
+    private var lastRenderedDrivingMode = false
+    private var lastRenderedDirectFingerMode = true
     private var lastBoundsSize: CGSize = .zero
     private var lastSafeInsets: UIEdgeInsets = .zero
 
@@ -1072,10 +1325,37 @@ final class ScumArkTouchCanvasView: UIView {
         }
         return result
     }
+    var renderedDrivingButtonFrames: [ScumDrivingButtonID: CGRect] {
+        var result: [ScumDrivingButtonID: CGRect] = [:]
+        for (id, node) in drivingNodes where !node.isHidden {
+            result[id] = node.frame
+        }
+        return result
+    }
     var renderedHotbarFrames: [CGRect] {
         hotbarButtons.compactMap { $0.1.isHidden ? nil : $0.1.frame }
     }
     var renderedStickFrame: CGRect { stickBaseRing.frame }
+
+    func streamPixel(for viewPoint: CGPoint) -> CGPoint {
+        let viewSize = bounds.size
+        guard viewSize.width > 0, viewSize.height > 0 else { return .zero }
+        let geom = geometryProvider?() ?? NativeStreamTouchGeometry()
+        let effectiveStreamSize = (geom.streamSize.width > 0 && geom.streamSize.height > 0)
+            ? geom.streamSize
+            : viewSize
+        let mapped = NativeTouchGeometry.streamPoint(
+            touch: viewPoint,
+            viewSize: viewSize,
+            streamSize: effectiveStreamSize,
+            stretchToFill: geom.stretchToFill,
+            zoomScale: geom.zoomScale,
+            zoomOffset: geom.zoomOffset,
+            clamp: true
+        )
+        let scale = CGFloat(store.settings.directTouchScale)
+        return CGPoint(x: mapped.x * scale, y: mapped.y * scale)
+    }
 
     func simulateJoystickDrag(origin: CGPoint, to point: CGPoint) {
         stickActive = true
@@ -1098,6 +1378,45 @@ final class ScumArkTouchCanvasView: UIView {
 
     func simulateButtonDown(_ id: ScumHudButtonID) { handleButtonDown(id) }
     func simulateButtonUp(_ id: ScumHudButtonID) { handleButtonUp(id) }
+    func simulateDrivingButtonDown(_ id: ScumDrivingButtonID) { handleDrivingButtonDown(id) }
+    func simulateDrivingButtonUp(_ id: ScumDrivingButtonID) { handleDrivingButtonUp(id) }
+
+    /// Deterministic end-to-end simulation of a 1:1 direct finger touch drag-and-drop across the screen.
+    func simulateDirectFingerDrag(from start: CGPoint, through waypoints: [CGPoint] = [], to end: CGPoint) {
+        let startStream = streamPixel(for: start)
+        store.dispatcher.anchorAndTeleportCursor(to: startStream)
+        directCurrentPixel = (Int(startStream.x.rounded()), Int(startStream.y.rounded()))
+        store.dispatcher.pressMouse(1)
+        for pt in waypoints + [end] {
+            let target = streamPixel(for: pt)
+            let tx = Int(target.x.rounded())
+            let ty = Int(target.y.rounded())
+            let dx = tx - directCurrentPixel.x
+            let dy = ty - directCurrentPixel.y
+            if dx != 0 || dy != 0 {
+                directCurrentPixel = (tx, ty)
+                store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
+            }
+        }
+        store.dispatcher.releaseMouse(1)
+    }
+
+    /// Deterministic simulation of direct finger single-tap and rapid double-tap (zero corner bounce on 2nd tap).
+    func simulateDirectFingerTap(at point: CGPoint, now: TimeInterval) {
+        let isRepeat = (now - lastDirectTapTime) < 0.38
+            && hypot(point.x - lastDirectTapScreenPoint.x, point.y - lastDirectTapScreenPoint.y) < 28
+        if !isRepeat {
+            let px = streamPixel(for: point)
+            store.dispatcher.anchorAndTeleportCursor(to: px)
+            directCurrentPixel = (Int(px.x.rounded()), Int(px.y.rounded()))
+            lastDirectTapTime = now
+            lastDirectTapScreenPoint = point
+            store.dispatcher.tapMouse(1)
+        } else {
+            lastDirectTapTime = 0
+            store.dispatcher.doubleTapMouse(1)
+        }
+    }
 
     private var safeLayoutRect: CGRect {
         let effective: UIEdgeInsets
@@ -1191,6 +1510,12 @@ final class ScumArkTouchCanvasView: UIView {
             addSubview(node)
             buttonNodes[id] = node
         }
+        for id in ScumDrivingButtonID.allCases {
+            let node = ScumDrivingButtonNode(id: id)
+            node.isHidden = true
+            addSubview(node)
+            drivingNodes[id] = node
+        }
     }
 
     private func rebuildHotbar(fullTen: Bool) {
@@ -1244,11 +1569,17 @@ final class ScumArkTouchCanvasView: UIView {
         }
 
         let inInventory = store.isInventoryMouseMode
-        if inInventory != lastRenderedInventoryMode {
+        let driving = store.isDrivingMode && !inInventory && !store.isEditingLayout
+        let directLoot = store.settings.directFingerLoot
+        if inInventory != lastRenderedInventoryMode
+            || driving != lastRenderedDrivingMode
+            || directLoot != lastRenderedDirectFingerMode {
             lastRenderedInventoryMode = inInventory
-            // Atomically drop in-flight FPS/trackpad touches so lifting a finger after a mode switch
-            // can never leak keys or trigger a stray click.
-            if !roles.isEmpty || !trackpadTouches.isEmpty || stickActive || tabRadialHeld {
+            lastRenderedDrivingMode = driving
+            lastRenderedDirectFingerMode = directLoot
+            // Atomically drop in-flight FPS/driving/trackpad/direct touches so lifting a finger
+            // after a mode switch can never leak keys or trigger a stray click.
+            if !roles.isEmpty || !trackpadTouches.isEmpty || stickActive || tabRadialHeld || directDragActive {
                 cancelAllActiveTouches(deferPublishedReset: true)
             }
         }
@@ -1261,7 +1592,7 @@ final class ScumArkTouchCanvasView: UIView {
         // never lets the Dynamic Island or Notch cover edge buttons.
         for (id, node) in buttonNodes {
             let hiddenBySecondary = !store.settings.showSecondaryLeftButtons && (id == .slowWalk || id == .freeLook || id == .holsterCancel)
-            node.isHidden = inInventory || hiddenBySecondary
+            node.isHidden = inInventory || driving || hiddenBySecondary
             node.alpha = editing ? 0.95 : opacity
             node.isEditingMode = editing
 
@@ -1285,6 +1616,20 @@ final class ScumArkTouchCanvasView: UIView {
             }
         }
 
+        // Position dedicated SCUM Vehicle Driving Controls when Driving Mode is active
+        for (id, node) in drivingNodes {
+            node.isHidden = !driving
+            node.alpha = min(0.88, opacity + 0.14)
+            let pos = id.position
+            let diameter = id.baseDiameter * scale
+            let radius = diameter / 2
+            let rawCx = safeRect.minX + safeRect.width * CGFloat(pos.x)
+            let rawCy = safeRect.minY + safeRect.height * CGFloat(pos.y)
+            let cx = min(max(rawCx, safeRect.minX + radius + 2), safeRect.maxX - radius - 2)
+            let cy = min(max(rawCy, safeRect.minY + radius + 2), safeRect.maxY - radius - 2)
+            node.frame = CGRect(x: cx - radius, y: cy - radius, width: diameter, height: diameter)
+        }
+
         // Position ARK-style Bottom-Center Hotbar
         let slotCount = hotbarButtons.count
         let slotSize: CGFloat = (slotCount > 5 ? 30 : 34) * min(scale, 1.12)
@@ -1293,7 +1638,7 @@ final class ScumArkTouchCanvasView: UIView {
         let startX = safeRect.midX - totalW / 2
         let bottomY = safeRect.maxY - slotSize - 4
         for (index, (_, slotView, label)) in hotbarButtons.enumerated() {
-            slotView.isHidden = inInventory || editing
+            slotView.isHidden = inInventory || driving || editing
             slotView.alpha = opacity
             slotView.frame = CGRect(
                 x: startX + CGFloat(index) * (slotSize + spacing),
@@ -1313,14 +1658,14 @@ final class ScumArkTouchCanvasView: UIView {
             stickBaseRing.layer.cornerRadius = ringSize / 2
             stickKnob.frame = CGRect(x: stickOrigin.x - knobSize / 2, y: stickOrigin.y - knobSize / 2, width: knobSize, height: knobSize)
             stickKnob.layer.cornerRadius = knobSize / 2
-            stickBaseRing.isHidden = inInventory || editing
-            stickKnob.isHidden = inInventory || editing
+            stickBaseRing.isHidden = inInventory || driving || editing
+            stickKnob.isHidden = inInventory || driving || editing
             stickBaseRing.alpha = store.settings.floatingLeftStick ? opacity * 0.42 : opacity * 0.85
             stickKnob.alpha = store.settings.floatingLeftStick ? opacity * 0.45 : opacity * 0.90
             stickLockPill.isHidden = true
         } else {
-            stickBaseRing.isHidden = inInventory
-            stickKnob.isHidden = inInventory
+            stickBaseRing.isHidden = inInventory || driving
+            stickKnob.isHidden = inInventory || driving
             stickBaseRing.alpha = min(1.0, opacity + 0.15)
             stickKnob.alpha = 1.0
         }
@@ -1333,6 +1678,16 @@ final class ScumArkTouchCanvasView: UIView {
         for id in ScumHudButtonID.allCases.reversed() {
             guard let node = buttonNodes[id], !node.isHidden else { continue }
             if node.frame.insetBy(dx: -5, dy: -5).contains(point) {
+                return id
+            }
+        }
+        return nil
+    }
+
+    private func hitDrivingButton(at point: CGPoint) -> ScumDrivingButtonID? {
+        for id in ScumDrivingButtonID.allCases.reversed() {
+            guard let node = drivingNodes[id], !node.isHidden else { continue }
+            if node.frame.insetBy(dx: -6, dy: -6).contains(point) {
                 return id
             }
         }
@@ -1363,7 +1718,13 @@ final class ScumArkTouchCanvasView: UIView {
             return
         }
 
-        // Mode 2: Inventory / Health / Map Precision Trackpad Mode
+        // Mode 2A: Inventory / Health / Map — Direct 1:1 Finger Touch Drag-and-Drop Mode
+        if store.isInventoryMouseMode && store.settings.directFingerLoot {
+            handleDirectFingerTouchesBegan(touches, now: now)
+            return
+        }
+
+        // Mode 2B: Inventory / Health / Map — Precision Relative Trackpad Mode
         if store.isInventoryMouseMode {
             for touch in touches {
                 let pt = touch.location(in: self)
@@ -1397,7 +1758,22 @@ final class ScumArkTouchCanvasView: UIView {
             return
         }
 
-        // Mode 3: FPS Combat / Survival Mode (ARK Mobile Multi-Touch)
+        // Mode 3A: SCUM Vehicle Driving Mode (Dedicated Pedals + Steering + 360° Camera Look)
+        if store.isDrivingMode {
+            for touch in touches {
+                let pt = touch.location(in: self)
+                let tid = ObjectIdentifier(touch)
+                if let drvID = hitDrivingButton(at: pt) {
+                    roles[tid] = .drivingButton(id: drvID)
+                    handleDrivingButtonDown(drvID)
+                } else {
+                    roles[tid] = .look(lastPoint: pt, startPoint: pt, startTime: now, moved: false)
+                }
+            }
+            return
+        }
+
+        // Mode 3B: FPS Combat / Survival Mode (ARK Mobile Multi-Touch)
         for touch in touches {
             let pt = touch.location(in: self)
             let tid = ObjectIdentifier(touch)
@@ -1441,7 +1817,11 @@ final class ScumArkTouchCanvasView: UIView {
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         if store.isInventoryMouseMode {
-            handleInventoryTrackpadMove(touches)
+            if store.settings.directFingerLoot {
+                handleDirectFingerTouchesMoved(touches)
+            } else {
+                handleInventoryTrackpadMove(touches)
+            }
             return
         }
 
@@ -1478,7 +1858,7 @@ final class ScumArkTouchCanvasView: UIView {
                     roles[tid] = .button(id: id, lastPoint: pt)
                 }
 
-            case .trackpad, .hotbarSlot:
+            case .drivingButton, .trackpad, .directTouch, .hotbarSlot:
                 break
             }
         }
@@ -1496,7 +1876,11 @@ final class ScumArkTouchCanvasView: UIView {
         let now = ProcessInfo.processInfo.systemUptime
 
         if store.isInventoryMouseMode {
-            handleInventoryTrackpadEnd(touches, cancelled: cancelled, now: now)
+            if store.settings.directFingerLoot {
+                handleDirectFingerTouchesEnd(touches, cancelled: cancelled, now: now)
+            } else {
+                handleInventoryTrackpadEnd(touches, cancelled: cancelled, now: now)
+            }
             return
         }
 
@@ -1520,8 +1904,11 @@ final class ScumArkTouchCanvasView: UIView {
             case .button(let id, _):
                 handleButtonUp(id)
 
+            case .drivingButton(let drvID):
+                handleDrivingButtonUp(drvID)
+
             case .look(_, _, let startTime, let moved):
-                if !cancelled && !moved && store.settings.rightTapAttack && (now - startTime) < 0.22 {
+                if !cancelled && !moved && !store.isDrivingMode && store.settings.rightTapAttack && (now - startTime) < 0.22 {
                     store.dispatcher.tapMouse(1)
                 }
 
@@ -1530,7 +1917,7 @@ final class ScumArkTouchCanvasView: UIView {
                     match.1.backgroundColor = UIColor.black.withAlphaComponent(0.28)
                 }
 
-            case .editDrag, .trackpad:
+            case .editDrag, .trackpad, .directTouch:
                 break
             }
         }
@@ -1540,6 +1927,12 @@ final class ScumArkTouchCanvasView: UIView {
         tabRadialWorkItem?.cancel()
         tabRadialWorkItem = nil
         tabRadialHeld = false
+        directHoldRightClickWorkItem?.cancel()
+        directHoldRightClickWorkItem = nil
+        directDragTouchId = nil
+        directDragActive = false
+        directRightClickTriggered = false
+        lastDirectTapTime = 0
         oneFingerDragTouchId = nil
         lastTrackpadTapTime = 0
         roles.removeAll()
@@ -1550,6 +1943,9 @@ final class ScumArkTouchCanvasView: UIView {
         stickSprintLatched = false
         stickLockPill.isHidden = true
         for (_, node) in buttonNodes {
+            node.isHighlightedState = false
+        }
+        for (_, node) in drivingNodes {
             node.isHighlightedState = false
         }
         if deferPublishedReset {
@@ -1750,6 +2146,244 @@ final class ScumArkTouchCanvasView: UIView {
         }
     }
 
+    private func handleDrivingButtonDown(_ id: ScumDrivingButtonID) {
+        drivingNodes[id]?.isHighlightedState = true
+        switch id {
+        case .steerLeft:
+            store.dispatcher.pressKey(.a)
+        case .steerRight:
+            store.dispatcher.pressKey(.d)
+        case .gas:
+            store.dispatcher.pressKey(.w)
+        case .brakeReverse:
+            store.dispatcher.pressKey(.s)
+        case .handbrake:
+            store.dispatcher.pressKey(.space)
+        case .headlights:
+            store.dispatcher.tapKey(.l)
+        case .horn:
+            store.dispatcher.pressMouse(1)
+        case .vehicleInventory:
+            store.triggerInventoryTab()
+        case .exitVehicle:
+            store.dispatcher.tapKey(.f)
+            store.isDrivingMode = false
+            store.showToast("🏃 Đã xuống xe — Chế độ FPS")
+        case .cameraToggle:
+            store.dispatcher.tapKey(.enter)
+        }
+    }
+
+    private func handleDrivingButtonUp(_ id: ScumDrivingButtonID) {
+        drivingNodes[id]?.isHighlightedState = false
+        switch id {
+        case .steerLeft:
+            store.dispatcher.releaseKey(.a)
+        case .steerRight:
+            store.dispatcher.releaseKey(.d)
+        case .gas:
+            store.dispatcher.releaseKey(.w)
+        case .brakeReverse:
+            store.dispatcher.releaseKey(.s)
+        case .handbrake:
+            store.dispatcher.releaseKey(.space)
+        case .horn:
+            store.dispatcher.releaseMouse(1)
+        default:
+            break
+        }
+    }
+
+    // MARK: - Direct 1:1 Finger Touch Drag-and-Drop Handlers (SCUM Inventory / Health / Chest)
+
+    private func handleDirectFingerTouchesBegan(_ touches: Set<UITouch>, now: TimeInterval) {
+        for touch in touches {
+            trackpadTouches.append(touch)
+        }
+
+        if trackpadTouches.count >= 2 {
+            directHoldRightClickWorkItem?.cancel()
+            directHoldRightClickWorkItem = nil
+            if directDragActive {
+                directDragActive = false
+                directDragTouchId = nil
+                store.dispatcher.releaseMouse(1)
+            }
+            let p0 = trackpadTouches[0].location(in: self)
+            let p1 = trackpadTouches[1].location(in: self)
+            let mid = CGPoint(x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2)
+            let midStream = streamPixel(for: mid)
+            store.dispatcher.anchorAndTeleportCursor(to: midStream)
+            directCurrentPixel = (Int(midStream.x.rounded()), Int(midStream.y.rounded()))
+            lastTwoFingerMidY = mid.y
+            twoFingerMoved = false
+            twoFingerStartTime = now
+            twoFingerScrollRemainder = 0
+            return
+        }
+
+        guard let touch = touches.first else { return }
+        let pt = touch.location(in: self)
+        let tid = ObjectIdentifier(touch)
+        let streamPt = streamPixel(for: pt)
+        let isRepeatTap = (now - lastDirectTapTime) < 0.38
+            && hypot(pt.x - lastDirectTapScreenPoint.x, pt.y - lastDirectTapScreenPoint.y) < 28
+
+        if !isRepeatTap {
+            store.dispatcher.anchorAndTeleportCursor(to: streamPt)
+            directCurrentPixel = (Int(streamPt.x.rounded()), Int(streamPt.y.rounded()))
+        }
+
+        directRightClickTriggered = false
+        roles[tid] = .directTouch(
+            startScreen: pt,
+            startStream: streamPt,
+            startTime: now,
+            moved: false,
+            isRepeatTap: isRepeatTap
+        )
+
+        // Hold finger still for 0.42s on any item/wound -> Right-Click context menu (Treat / Patch / Repair / Eat)
+        directHoldRightClickWorkItem?.cancel()
+        if !isRepeatTap && !store.dragLockActive && !store.lockpickHoldingF {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.trackpadTouches.count == 1 else { return }
+                self.directRightClickTriggered = true
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                self.store.dispatcher.tapMouse(3)
+            }
+            directHoldRightClickWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
+        }
+    }
+
+    private func handleDirectFingerTouchesMoved(_ touches: Set<UITouch>) {
+        // Two-finger vertical drag -> smooth mouse wheel scroll
+        if trackpadTouches.count >= 2 {
+            let p0 = trackpadTouches[0].location(in: self)
+            let p1 = trackpadTouches[1].location(in: self)
+            let midY = (p0.y + p1.y) / 2
+            if let prevY = lastTwoFingerMidY {
+                let dy = midY - prevY
+                if abs(dy) > 4 { twoFingerMoved = true }
+                twoFingerScrollRemainder += dy
+                let stepThreshold: CGFloat = 18
+                while abs(twoFingerScrollRemainder) >= stepThreshold {
+                    let dir = twoFingerScrollRemainder > 0 ? 1 : -1
+                    store.dispatcher.scrollWheel(notches: dir)
+                    twoFingerScrollRemainder -= CGFloat(dir) * stepThreshold
+                }
+            }
+            lastTwoFingerMidY = midY
+            return
+        }
+
+        for touch in touches {
+            let tid = ObjectIdentifier(touch)
+            guard case .directTouch(let startScreen, let startStream, let startTime, let wasMoved, let isRepeatTap) = roles[tid] else {
+                continue
+            }
+            let pt = touch.location(in: self)
+            let dist = hypot(pt.x - startScreen.x, pt.y - startScreen.y)
+            guard wasMoved || dist >= 6.0 else { continue }
+
+            directHoldRightClickWorkItem?.cancel()
+            directHoldRightClickWorkItem = nil
+            if directRightClickTriggered { continue }
+
+            if !wasMoved {
+                if isRepeatTap {
+                    store.dispatcher.anchorAndTeleportCursor(to: startStream)
+                    directCurrentPixel = (Int(startStream.x.rounded()), Int(startStream.y.rounded()))
+                }
+                if !directDragActive && !store.dragLockActive && !store.lockpickHoldingF {
+                    directDragActive = true
+                    directDragTouchId = tid
+                    store.dispatcher.pressMouse(1)
+                }
+            }
+
+            let targetStream = streamPixel(for: pt)
+            let targetX = Int(targetStream.x.rounded())
+            let targetY = Int(targetStream.y.rounded())
+            let dx = targetX - directCurrentPixel.x
+            let dy = targetY - directCurrentPixel.y
+            if dx != 0 || dy != 0 {
+                directCurrentPixel = (targetX, targetY)
+                store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
+            }
+
+            roles[tid] = .directTouch(
+                startScreen: startScreen,
+                startStream: startStream,
+                startTime: startTime,
+                moved: true,
+                isRepeatTap: isRepeatTap
+            )
+        }
+    }
+
+    private func handleDirectFingerTouchesEnd(_ touches: Set<UITouch>, cancelled: Bool, now: TimeInterval) {
+        directHoldRightClickWorkItem?.cancel()
+        directHoldRightClickWorkItem = nil
+
+        let wasTwoFinger = trackpadTouches.count >= 2
+        for touch in touches {
+            let tid = ObjectIdentifier(touch)
+            let role = roles.removeValue(forKey: tid)
+            trackpadTouches.removeAll { $0 === touch }
+
+            if tid == directDragTouchId && directDragActive {
+                if !cancelled {
+                    let endStream = streamPixel(for: touch.location(in: self))
+                    let tx = Int(endStream.x.rounded())
+                    let ty = Int(endStream.y.rounded())
+                    let dx = tx - directCurrentPixel.x
+                    let dy = ty - directCurrentPixel.y
+                    if dx != 0 || dy != 0 {
+                        directCurrentPixel = (tx, ty)
+                        store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
+                    }
+                }
+                directDragActive = false
+                directDragTouchId = nil
+                store.dispatcher.releaseMouse(1)
+                continue
+            }
+
+            if directRightClickTriggered {
+                directRightClickTriggered = false
+                continue
+            }
+
+            if !wasTwoFinger, !cancelled,
+               case .directTouch(let startScreen, _, let startTime, let moved, let isRepeatTap) = role,
+               !moved {
+                if store.dragLockActive {
+                    store.setDragLock(false)
+                } else if (now - startTime) < 0.35 {
+                    if isRepeatTap {
+                        lastDirectTapTime = 0
+                        store.dispatcher.doubleTapMouse(1)
+                    } else {
+                        lastDirectTapTime = now
+                        lastDirectTapScreenPoint = startScreen
+                        store.dispatcher.tapMouse(1)
+                    }
+                }
+            }
+        }
+
+        if wasTwoFinger && trackpadTouches.isEmpty {
+            if !cancelled && !twoFingerMoved && (now - twoFingerStartTime) < 0.30 {
+                store.dispatcher.tapMouse(3)
+            }
+            lastTwoFingerMidY = nil
+            twoFingerMoved = false
+            twoFingerScrollRemainder = 0
+        }
+    }
+
     // MARK: - Inventory / Map Precision Trackpad Handlers
 
     private func handleInventoryTrackpadMove(_ touches: Set<UITouch>) {
@@ -1831,6 +2465,8 @@ struct ScumArkTouchHUDLayer: View {
     var statsPosition: StreamStatsPosition = .right
     var stretchToFill: Bool = false
     var isVpnActive: Bool = false
+    var vpnReconnectPromptReady: Bool = false
+    var touchGeometryProvider: (() -> NativeStreamTouchGeometry)? = nil
     var onToggleStretchToFill: ((Bool) -> Void)? = nil
     var onReconnectDirect: (() -> Void)? = nil
     var onApplyLowLatencyPreset: (() -> Void)? = nil
@@ -1860,17 +2496,40 @@ struct ScumArkTouchHUDLayer: View {
                 let topRowY: CGFloat = (statsOverlayVisible && statsPosition == .center) ? 62 : 24
 
                 ZStack {
-                    // 1. High-frequency UIKit Multi-Touch Canvas (receives true safeAreaInsets from proxy)
-                    ScumArkTouchSurfaceRepresentable(store: store, safeInsets: proxy.safeAreaInsets)
-                        .ignoresSafeArea()
+                    // 1. High-frequency UIKit Multi-Touch Canvas (receives true safeAreaInsets & live stream geometry)
+                    ScumArkTouchSurfaceRepresentable(
+                        store: store,
+                        safeInsets: proxy.safeAreaInsets,
+                        touchGeometryProvider: touchGeometryProvider
+                    )
+                    .ignoresSafeArea()
 
-                    // 2. Compact Ghost Top Utility Bar + Collapsible Extra Keys Drawer
+                    // 2. Compact Ghost Top Utility Bar + Combat-Safe VPN Banner + Collapsible Extra Keys Drawer
                     VStack(spacing: 6) {
                         topUtilityBar
                             .offset(x: topOffsetX)
                             .padding(.top, topRowY)
 
-                        if isVpnActive && !store.showExtraDrawer && !store.isEditingLayout && !store.isInventoryMouseMode {
+                        if vpnReconnectPromptReady && !isVpnActive && !store.showExtraDrawer && !store.isEditingLayout {
+                            Button {
+                                onReconnectDirect?()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "bolt.fill")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.green)
+                                    Text("VPN vừa tắt — Bấm hạ Ping ngay (chớp 2s)")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.green.opacity(0.32), in: Capsule())
+                                .overlay(Capsule().stroke(Color.green.opacity(0.85), lineWidth: 0.9))
+                            }
+                            .buttonStyle(.plain)
+                            .offset(x: topOffsetX)
+                        } else if isVpnActive && !store.showExtraDrawer && !store.isEditingLayout && !store.isInventoryMouseMode {
                             Button {
                                 onReconnectDirect?()
                             } label: {
@@ -1911,11 +2570,11 @@ struct ScumArkTouchHUDLayer: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-                    // 3. Inventory / Health / Map Mode Sleek Left Thumb Dock (strictly below OpenNOW top-left buttons)
+                    // 3. Inventory / Health / Map Mode Left Thumb Dock (slim in 1:1 Direct Touch so VICINITY stays open!)
                     if store.isInventoryMouseMode && !store.isEditingLayout {
                         inventoryLeftDock
-                            .padding(.leading, max(12, proxy.safeAreaInsets.leading + 10))
-                            .padding(.top, 68)
+                            .padding(.leading, max(10, proxy.safeAreaInsets.leading + 6))
+                            .padding(.top, 66)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
 
@@ -1947,13 +2606,14 @@ struct ScumArkTouchHUDLayer: View {
                 }
                 .animation(.easeInOut(duration: 0.16), value: store.showExtraDrawer)
                 .animation(.easeInOut(duration: 0.16), value: store.overlayMode)
+                .animation(.easeInOut(duration: 0.16), value: store.isDrivingMode)
                 .animation(.easeInOut(duration: 0.16), value: store.isEditingLayout)
             }
         }
     }
 
     private var topUtilityBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3.5) {
             switch store.overlayMode {
             case .inventory:
                 hudPill(title: "Đóng Tab", icon: "xmark", tint: .red, emphasized: true) {
@@ -2005,11 +2665,16 @@ struct ScumArkTouchHUDLayer: View {
                     store.closeOverlayWithKey(.escape)
                 }
             case .fps:
-                hudPill(title: "Tab", icon: "backpack.fill", tint: .white) {
-                    store.triggerInventoryTab()
-                }
                 hudPill(title: "Máu", icon: "heart.text.square", tint: .pink) {
                     store.triggerHealthOverlay()
+                }
+                hudPill(
+                    title: store.isDrivingMode ? "Đang lái" : "Xe",
+                    icon: "car.fill",
+                    tint: .mint,
+                    highlighted: store.isDrivingMode
+                ) {
+                    store.toggleDrivingMode()
                 }
                 hudPill(title: "Map", icon: "map", tint: .white) {
                     store.triggerMapToggle()
@@ -2032,7 +2697,7 @@ struct ScumArkTouchHUDLayer: View {
                 }
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 5.5)
         .padding(.vertical, 3.5)
         .background(Color.black.opacity(0.42), in: Capsule())
         .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.8))
@@ -2099,19 +2764,33 @@ struct ScumArkTouchHUDLayer: View {
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 0.8))
     }
 
+    @ViewBuilder
     private var inventoryLeftDock: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            // Row 1: Instant Fast-Loot (Double Click) + Right Click (Treat / Bandage / Repair / Eat)
-            HStack(spacing: 5) {
+        if store.settings.directFingerLoot {
+            // Ultra-slim 68pt single-column Ghost Dock for Direct 1:1 Finger Drag-and-Drop
+            // Leaves SCUM's VICINITY item column wide open so items can be touched & dragged directly!
+            VStack(alignment: .leading, spacing: 4.5) {
+                Button {
+                    store.toggleDirectFingerLoot()
+                } label: {
+                    Text("👆 Kéo 1:1")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 68, height: 29)
+                        .background(Color.green.opacity(0.42), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.green.opacity(0.85), lineWidth: 0.9))
+                }
+                .buttonStyle(.plain)
+
                 Button {
                     store.dispatcher.doubleTapMouse(1)
                 } label: {
                     Text("⚡ Nhặt x2")
-                        .font(.system(size: 10.5, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 64, height: 34)
-                        .background(Color.green.opacity(0.36), in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.green.opacity(0.75), lineWidth: 0.9))
+                        .frame(width: 68, height: 29)
+                        .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.green.opacity(0.60), lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
 
@@ -2119,159 +2798,244 @@ struct ScumArkTouchHUDLayer: View {
                     store.dispatcher.tapMouse(3)
                 } label: {
                     Text("Phải/Sửa")
-                        .font(.system(size: 10.5, weight: .bold))
+                        .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 60, height: 34)
-                        .background(Color.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.cyan.opacity(0.65), lineWidth: 0.9))
+                        .frame(width: 68, height: 29)
+                        .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cyan.opacity(0.65), lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
-            }
-
-            // Row 2: Hold-to-Drag (2-thumb drag) + Rotate 90° (Ctrl + Wheel)
-            HStack(spacing: 5) {
-                ZStack {
-                    Text(store.dragDropHolding ? "ĐANG KÉO" : "Giữ Kéo")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 78, height: 32)
-                        .background(
-                            store.dragDropHolding ? Color.orange.opacity(0.72) : Color.black.opacity(0.46),
-                            in: RoundedRectangle(cornerRadius: 9)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9)
-                                .stroke(store.dragDropHolding ? Color.orange : Color.orange.opacity(0.55), lineWidth: 0.9)
-                        )
-
-                    ScumHoldTouchOverlay { holding in
-                        store.setDragDropHold(holding)
-                    }
-                    .frame(width: 78, height: 32)
-                }
 
                 Button {
                     store.dispatcher.rotateItemInInventory()
                 } label: {
-                    Text("↻ Xoay")
-                        .font(.system(size: 10, weight: .semibold))
+                    Text("↻ Xoay 90°")
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 46, height: 32)
-                        .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.24), lineWidth: 0.8))
+                        .frame(width: 68, height: 28)
+                        .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.26), lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
-            }
 
-            // Row 3: Left Click + Continuous Scroll Up / Down
-            HStack(spacing: 5) {
+                // SCUM Lockpicking: hold F with left thumb while turning screwdriver with right finger
+                ZStack {
+                    Text(store.lockpickHoldingF ? "ĐANG MỞ" : "🔓 Giữ F")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 68, height: 30)
+                        .background(
+                            store.lockpickHoldingF ? Color.orange.opacity(0.75) : Color.black.opacity(0.46),
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(store.lockpickHoldingF ? Color.orange : Color.yellow.opacity(0.65), lineWidth: 0.9)
+                        )
+                    ScumHoldTouchOverlay { holding in
+                        store.setLockpickHold(holding)
+                    }
+                    .frame(width: 68, height: 30)
+                }
+
+                HStack(spacing: 4) {
+                    Button {
+                        store.toggleDragLock()
+                    } label: {
+                        Text("📌")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 32, height: 26)
+                            .background(
+                                store.dragLockActive ? Color.orange.opacity(0.72) : Color.black.opacity(0.44),
+                                in: RoundedRectangle(cornerRadius: 7)
+                            )
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        store.toggleInvCtrl()
+                    } label: {
+                        Text("Ctrl")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 26)
+                            .background(
+                                store.invCtrlActive ? Color.green.opacity(0.55) : Color.black.opacity(0.44),
+                                in: RoundedRectangle(cornerRadius: 7)
+                            )
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Text("Chạm+kéo: Đồ\nGiữ 0.4s: Phải")
+                    .font(.system(size: 7.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.74))
+                    .multilineTextAlignment(.center)
+                    .frame(width: 68)
+                    .padding(.vertical, 2.5)
+                    .background(Color.black.opacity(0.36), in: RoundedRectangle(cornerRadius: 6))
+                    .allowsHitTesting(false)
+            }
+        } else {
+            // Classic Precision Relative Trackpad Dock (with 1-tap return to Direct 1:1 Finger Loot)
+            VStack(alignment: .leading, spacing: 4.5) {
                 Button {
-                    store.dispatcher.tapMouse(1)
+                    store.toggleDirectFingerLoot()
                 } label: {
-                    Text("Trái")
-                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("🖱 Rê Chuột • Đổi 👆 Kéo 1:1")
+                        .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 45, height: 28)
-                        .background(Color.black.opacity(0.44), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                        .frame(width: 129, height: 26)
+                        .background(Color.blue.opacity(0.38), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cyan.opacity(0.70), lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
 
-                ZStack {
-                    Text("▲")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 39, height: 28)
-                        .background(Color.black.opacity(0.44), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
-                    ScumHoldTouchOverlay { holding in
-                        if holding && store.isInventoryMouseMode {
-                            store.startContinuousScroll(notches: 2)
-                        } else {
-                            store.stopContinuousScroll()
-                        }
+                HStack(spacing: 5) {
+                    Button {
+                        store.dispatcher.doubleTapMouse(1)
+                    } label: {
+                        Text("⚡ Nhặt x2")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 64, height: 30)
+                            .background(Color.green.opacity(0.36), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.green.opacity(0.75), lineWidth: 0.9))
                     }
-                    .frame(width: 39, height: 28)
-                }
+                    .buttonStyle(.plain)
 
-                ZStack {
-                    Text("▼")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 39, height: 28)
-                        .background(Color.black.opacity(0.44), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
-                    ScumHoldTouchOverlay { holding in
-                        if holding && store.isInventoryMouseMode {
-                            store.startContinuousScroll(notches: -2)
-                        } else {
-                            store.stopContinuousScroll()
-                        }
+                    Button {
+                        store.dispatcher.tapMouse(3)
+                    } label: {
+                        Text("Phải/Sửa")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 60, height: 30)
+                            .background(Color.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cyan.opacity(0.65), lineWidth: 0.9))
                     }
-                    .frame(width: 39, height: 28)
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 5) {
+                    ZStack {
+                        Text(store.dragDropHolding ? "ĐANG KÉO" : "Giữ Kéo")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 78, height: 28)
+                            .background(
+                                store.dragDropHolding ? Color.orange.opacity(0.72) : Color.black.opacity(0.46),
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(store.dragDropHolding ? Color.orange : Color.orange.opacity(0.55), lineWidth: 0.9)
+                            )
+
+                        ScumHoldTouchOverlay { holding in
+                            store.setDragDropHold(holding)
+                        }
+                        .frame(width: 78, height: 28)
+                    }
+
+                    Button {
+                        store.dispatcher.rotateItemInInventory()
+                    } label: {
+                        Text("↻ Xoay")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 46, height: 28)
+                            .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.24), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 5) {
+                    ZStack {
+                        Text(store.lockpickHoldingF ? "ĐANG MỞ" : "🔓 Giữ F")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 74, height: 28)
+                            .background(
+                                store.lockpickHoldingF ? Color.orange.opacity(0.72) : Color.black.opacity(0.46),
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.yellow.opacity(0.60), lineWidth: 0.8))
+                        ScumHoldTouchOverlay { holding in
+                            store.setLockpickHold(holding)
+                        }
+                        .frame(width: 74, height: 28)
+                    }
+
+                    Button {
+                        store.toggleDragLock()
+                    } label: {
+                        Text("📌 Khóa")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 50, height: 28)
+                            .background(
+                                store.dragLockActive ? Color.orange.opacity(0.72) : Color.black.opacity(0.46),
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 4) {
+                    Button { store.adjustMouseSensitivity(delta: -0.35) } label: {
+                        Text("−")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 25)
+                            .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+
+                    Text(String(format: "Chuột %.1fx", store.settings.mouseSensitivity))
+                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.92))
+                        .frame(width: 65, height: 25)
+                        .background(Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 7))
+
+                    Button { store.adjustMouseSensitivity(delta: 0.35) } label: {
+                        Text("+")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 28, height: 25)
+                            .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.green.opacity(0.45), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 5) {
+                    Button { store.toggleInvShift() } label: {
+                        Text("Shift")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 62, height: 23)
+                            .background(store.invShiftActive ? Color.green.opacity(0.55) : Color.black.opacity(0.40), in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button { store.toggleInvCtrl() } label: {
+                        Text("Ctrl (Soi)")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 62, height: 23)
+                            .background(store.invCtrlActive ? Color.green.opacity(0.55) : Color.black.opacity(0.40), in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-
-            // Row 4: Live Mouse Speed Booster (- / +) right inside inventory
-            HStack(spacing: 4) {
-                Button { store.adjustMouseSensitivity(delta: -0.35) } label: {
-                    Text("−")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 28, height: 26)
-                        .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.22), lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-
-                Text(String(format: "Chuột %.1fx", store.settings.mouseSensitivity))
-                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.92))
-                    .frame(width: 65, height: 26)
-                    .background(Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 7))
-
-                Button { store.adjustMouseSensitivity(delta: 0.35) } label: {
-                    Text("+")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 28, height: 26)
-                        .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.green.opacity(0.45), lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-            }
-
-            // Row 5: Shift / Ctrl (Hold Ctrl in SCUM to inspect food calories & item details)
-            HStack(spacing: 5) {
-                Button { store.toggleInvShift() } label: {
-                    Text("Shift")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 62, height: 24)
-                        .background(store.invShiftActive ? Color.green.opacity(0.55) : Color.black.opacity(0.40), in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-
-                Button { store.toggleInvCtrl() } label: {
-                    Text("Ctrl (Soi)")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 62, height: 24)
-                        .background(store.invCtrlActive ? Color.green.opacity(0.55) : Color.black.opacity(0.40), in: RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-            }
-
-            Text("Chạm x2+giữ: Kéo 1 ngón\n2 ngón: Phải / Cuộn")
-                .font(.system(size: 8.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.72))
-                .multilineTextAlignment(.center)
-                .frame(width: 129)
-                .padding(.vertical, 3)
-                .background(Color.black.opacity(0.36), in: RoundedRectangle(cornerRadius: 6))
-                .allowsHitTesting(false)
         }
     }
 
@@ -2325,7 +3089,7 @@ struct ScumArkTouchHUDLayer: View {
                 }
             }
             .foregroundStyle(highlighted ? .black : .white.opacity(0.94))
-            .padding(.horizontal, title.isEmpty ? 6 : 7)
+            .padding(.horizontal, title.isEmpty ? 5.5 : 6.5)
             .padding(.vertical, 4)
             .background(
                 highlighted
@@ -2616,7 +3380,11 @@ private struct ScumHudSettingsOverlay: View {
                             ))
                         }
 
-                        sliderRow("Tốc độ chuột Balo / Loot (lên tới 5x)", value: $store.settings.mouseSensitivity, range: 0.5...5.0, format: "%.2fx")
+                        Toggle("👆 Chạm & Kéo thả đồ trực tiếp bằng tay (1:1)", isOn: $store.settings.directFingerLoot)
+                        if store.settings.directFingerLoot {
+                            sliderRow("Chuẩn tỉ lệ chạm trực tiếp (1:1)", value: $store.settings.directTouchScale, range: 0.75...1.30, format: "%.2fx")
+                        }
+                        sliderRow("Tốc độ chuột Rê (Trackpad lên tới 5x)", value: $store.settings.mouseSensitivity, range: 0.5...5.0, format: "%.2fx")
                         sliderRow("Tốc độ xoay camera FPS (lên tới 5x)", value: $store.settings.fpsSensitivity, range: 0.5...5.0, format: "%.2fx")
                         sliderRow("Độ rõ nút (Mờ / Nổi)", value: $store.settings.hudOpacity, range: 0.15...0.90, format: "%.0f%%", multiplier: 100)
                         sliderRow("Kích thước nút", value: $store.settings.buttonScale, range: 0.70...1.20, format: "%.0f%%", multiplier: 100)

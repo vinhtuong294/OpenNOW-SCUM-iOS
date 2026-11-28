@@ -114,6 +114,24 @@ final class ScumArkTouchHUDTests: XCTestCase {
         return (type, vk, mods)
     }
 
+    private func decodeMouseMoveEvent(_ data: Data) -> (dx: Int16, dy: Int16)? {
+        var bytes = [UInt8](data)
+        if bytes.first == 0x23, bytes.count >= 10 {
+            bytes.removeFirst(9)
+            if bytes.first == 0x26, bytes.count >= 5 { bytes.removeFirst(4) }
+            if bytes.first == 0x21, bytes.count >= 3 { bytes.removeFirst(3) }
+            else if bytes.first == 0x22 { bytes.removeFirst() }
+        } else if bytes.first == 0x22 {
+            bytes.removeFirst()
+        }
+        guard bytes.count == 22 else { return nil }
+        let type = (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[$1]) << ($1 * 8) }
+        guard type == 7 else { return nil }
+        let dxWord = UInt16(bytes[4]) << 8 | UInt16(bytes[5])
+        let dyWord = UInt16(bytes[6]) << 8 | UInt16(bytes[7])
+        return (Int16(bitPattern: dxWord), Int16(bitPattern: dyWord))
+    }
+
     private func assertAllPacketsValidForNativeNVST(_ packets: [RecordingStreamInputSink.Packet]) throws {
         XCTAssertFalse(packets.isEmpty, "Expected input packets to be emitted")
         for (idx, packet) in packets.enumerated() {
@@ -373,9 +391,145 @@ final class ScumArkTouchHUDTests: XCTestCase {
             }
             reportLines.append("\(profile.name) safe=\(safe) overlaps=\(overlaps.isEmpty ? "NONE" : overlaps.joined(separator: ", "))")
             XCTAssertTrue(overlaps.isEmpty, "\(profile.name) button overlaps detected: \(overlaps.joined(separator: ", "))")
+
+            // Also audit Vehicle Driving Mode buttons on the exact same screen & notch profile
+            store.isDrivingMode = true
+            canvas.syncFromStore()
+            let drvFrames = canvas.renderedDrivingButtonFrames
+            XCTAssertEqual(drvFrames.count, ScumDrivingButtonID.allCases.count, "\(profile.name): all driving buttons should render")
+            for (id, frame) in drvFrames {
+                XCTAssertGreaterThanOrEqual(frame.minX, profile.insets.left - 2, "\(profile.name): driving \(id.rawValue) overlaps left notch")
+                XCTAssertLessThanOrEqual(frame.maxX, profile.size.width - profile.insets.right + 2, "\(profile.name): driving \(id.rawValue) overlaps right notch")
+            }
+            let drvIDs = Array(drvFrames.keys).sorted { $0.rawValue < $1.rawValue }
+            var drvOverlaps: [String] = []
+            for i in 0..<drvIDs.count {
+                for j in (i + 1)..<drvIDs.count {
+                    let inter = drvFrames[drvIDs[i]]!.intersection(drvFrames[drvIDs[j]]!)
+                    if !inter.isNull && inter.width > 4 && inter.height > 4 {
+                        drvOverlaps.append("\(drvIDs[i].rawValue)<->\(drvIDs[j].rawValue)")
+                    }
+                }
+            }
+            XCTAssertTrue(drvOverlaps.isEmpty, "\(profile.name) driving button overlaps detected: \(drvOverlaps.joined(separator: ", "))")
+            store.isDrivingMode = false
+            canvas.syncFromStore()
         }
 
         print("SCUM_LAYOUT_AUDIT:\n" + reportLines.joined(separator: "\n"))
+    }
+
+    // MARK: - 4B. Direct 1:1 Finger Drag-and-Drop, Lockpicking & Vehicle Driving End-to-End Test
+
+    func testDirectFingerDragAndDropLockpickAndDrivingModeZeroStuckInputs() async throws {
+        let (bridge, sink) = makeBridgeAndSink()
+        let store = ScumArkHudStore()
+        store.settings = ScumArkSettings()
+        XCTAssertTrue(store.settings.directFingerLoot, "Direct 1:1 finger loot must be enabled by default")
+        store.configureForSession(gameTitle: "SCUM", inputBridge: bridge)
+        store.overlayMode = .inventory
+
+        let canvas = ScumArkTouchCanvasView(store: store)
+        canvas.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        canvas.geometryProvider = {
+            NativeStreamTouchGeometry(
+                streamSize: CGSize(width: 1600, height: 720),
+                stretchToFill: true
+            )
+        }
+        canvas.layoutIfNeeded()
+
+        // 1. Direct 1:1 Finger Drag from VICINITY (180, 195) -> BACKPACK (520, 260)
+        sink.reset()
+        canvas.simulateDirectFingerDrag(
+            from: CGPoint(x: 180, y: 195),
+            through: [CGPoint(x: 350, y: 220)],
+            to: CGPoint(x: 520, y: 260)
+        )
+
+        let dragPackets = sink.packets
+        try assertAllPacketsValidForNativeNVST(dragPackets)
+        XCTAssertTrue(dragPackets.allSatisfy(\.reliable), "Direct 1:1 finger drag packets must all travel over the reliable channel")
+
+        let moveDeltas = dragPackets.compactMap { decodeMouseMoveEvent($0.data) }
+        XCTAssertGreaterThanOrEqual(moveDeltas.count, 4, "Expected corner anchor + teleport + drag waypoint deltas")
+        XCTAssertEqual(moveDeltas[0].dx, -4096, "First packet must anchor cursor to top-left X=0")
+        XCTAssertEqual(moveDeltas[0].dy, -4096, "First packet must anchor cursor to top-left Y=0")
+
+        let finalStreamX = moveDeltas.dropFirst().reduce(0) { $0 + Int($1.dx) }
+        let finalStreamY = moveDeltas.dropFirst().reduce(0) { $0 + Int($1.dy) }
+        let expectedX = Int((520.0 / 844.0 * 1600.0).rounded()) // 986
+        let expectedY = Int((260.0 / 390.0 * 720.0).rounded())  // 480
+        XCTAssertEqual(finalStreamX, expectedX, "1:1 finger drag must land on exact target stream X pixel")
+        XCTAssertEqual(finalStreamY, expectedY, "1:1 finger drag must land on exact target stream Y pixel")
+
+        // 2. Direct Finger Double-Tap Fast-Loot: 2nd tap within 0.38s must NOT bounce to (-4096, -4096)
+        sink.reset()
+        canvas.simulateDirectFingerTap(at: CGPoint(x: 210, y: 180), now: 100.0)
+        let afterFirstTapMoves = sink.packets.compactMap { decodeMouseMoveEvent($0.data) }
+        XCTAssertEqual(afterFirstTapMoves.first?.dx, -4096)
+
+        let countBeforeSecondTap = sink.packets.count
+        canvas.simulateDirectFingerTap(at: CGPoint(x: 212, y: 181), now: 100.16)
+        let secondTapMoves = sink.packets.dropFirst(countBeforeSecondTap).compactMap { decodeMouseMoveEvent($0.data) }
+        XCTAssertTrue(secondTapMoves.isEmpty, "Rapid 2nd tap must keep cursor parked inside Windows SM_CXDOUBLECLK box without corner bounce")
+
+        // 3. SCUM Lockpicking hold F + 1-tap Drag-Lock toggle
+        store.setLockpickHold(true)
+        XCTAssertTrue(store.lockpickHoldingF)
+        store.setLockpickHold(false)
+        XCTAssertFalse(store.lockpickHoldingF)
+
+        store.toggleDragLock()
+        XCTAssertTrue(store.dragLockActive)
+        store.toggleDragLock()
+        XCTAssertFalse(store.dragLockActive)
+
+        // 4. Vehicle Driving Mode (Gas W + Steer Left A + Handbrake Space + Horn LMB + Headlights L + Exit F)
+        store.toggleDrivingMode()
+        XCTAssertTrue(store.isDrivingMode)
+        XCTAssertEqual(store.overlayMode, .fps)
+        canvas.syncFromStore()
+
+        canvas.simulateDrivingButtonDown(.gas)
+        canvas.simulateDrivingButtonDown(.steerLeft)
+        canvas.simulateDrivingButtonDown(.handbrake)
+        canvas.simulateDrivingButtonDown(.horn)
+        canvas.simulateDrivingButtonDown(.headlights)
+        canvas.simulateDrivingButtonUp(.horn)
+        canvas.simulateDrivingButtonUp(.handbrake)
+        canvas.simulateDrivingButtonUp(.steerLeft)
+        canvas.simulateDrivingButtonUp(.gas)
+        canvas.simulateDrivingButtonDown(.exitVehicle)
+        XCTAssertFalse(store.isDrivingMode, "Tapping Xuống (F) must automatically return HUD to Foot FPS mode")
+
+        try await Task.sleep(nanoseconds: 250_000_000)
+        store.releaseAllInputs()
+        try await Task.sleep(nanoseconds: 60_000_000)
+
+        let allPackets = sink.packets
+        try assertAllPacketsValidForNativeNVST(allPackets)
+
+        var keyBalance: [UInt16: Int] = [:]
+        var mouseBalance: [UInt8: Int] = [:]
+        for p in allPackets {
+            if let k = decodeKeyEvent(p.data) {
+                keyBalance[k.vk, default: 0] += (k.type == 3 ? 1 : -1)
+            }
+            if let type = decodePacketType(p.data), type == 8 || type == 9 {
+                var bytes = [UInt8](p.data)
+                if bytes.first == 0x22 { bytes.removeFirst() }
+                if bytes.count >= 5 {
+                    mouseBalance[bytes[4], default: 0] += (type == 8 ? 1 : -1)
+                }
+            }
+        }
+        for (vk, net) in keyBalance {
+            XCTAssertEqual(net, 0, "Stuck key VK 0x\(String(vk, radix: 16)) net=\(net)")
+        }
+        for (btn, net) in mouseBalance {
+            XCTAssertEqual(net, 0, "Stuck mouse button \(btn) net=\(net)")
+        }
     }
 
     // MARK: - 5. Live Simulator Visual Screenshot Verification
@@ -399,6 +553,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
             filename: String,
             size: CGSize,
             safeInsets: UIEdgeInsets,
+            vpnReconnectPromptReady: Bool = false,
             configure: (ScumArkHudStore) -> Void
         ) async throws {
             let (bridge, _) = makeBridgeAndSink()
@@ -459,7 +614,8 @@ final class ScumArkTouchHUDTests: XCTestCase {
                         .opacity(0.78)
                 }
                 .padding(.top, 22)
-                .padding(.horizontal, max(12, max(safeInsets.left, safeInsets.right) + 12))
+                .padding(.leading, max(12, safeInsets.left + 12))
+                .padding(.trailing, max(12, safeInsets.right + 12))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 // REAL ScumArkTouchHUDLayer
@@ -470,6 +626,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
                     statsPosition: .right,
                     stretchToFill: true,
                     isVpnActive: false,
+                    vpnReconnectPromptReady: vpnReconnectPromptReady,
                     onToggleStretchToFill: { _ in },
                     onReconnectDirect: {},
                     onApplyLowLatencyPreset: {}
@@ -533,6 +690,20 @@ final class ScumArkTouchHUDTests: XCTestCase {
             s.showSettingsSheet = true
         }
         try await renderScenario(filename: "07-iphone-se-compact.png", size: CGSize(width: 667, height: 375), safeInsets: .zero) { _ in }
+        try await renderScenario(
+            filename: "08-driving-mode.png",
+            size: iPhone12Pro,
+            safeInsets: leftNotch,
+            vpnReconnectPromptReady: true
+        ) { s in
+            s.isDrivingMode = true
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "09-inventory-trackpad-dock.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.overlayMode = .inventory
+            s.settings.directFingerLoot = false
+            s.toastText = nil
+        }
     }
 
     // MARK: - 6. Smart Low-Ping ("Nhanh nhất") & Least-Crowded Server Ranking + #2 Automatic Failover
