@@ -696,7 +696,13 @@ struct StreamerView: View {
 
                 ScumArkTouchHUDLayer(
                     store: scumHudStore,
-                    streamControlsVisible: !coordinator.controlsPanelVisible && !coordinator.showStatusOverlay
+                    streamControlsVisible: !coordinator.controlsPanelVisible && !coordinator.showStatusOverlay,
+                    statsOverlayVisible: coordinator.showStatsOverlay && !streamChromeHidden,
+                    statsPosition: coordinator.streamerPreferences.statsPosition,
+                    stretchToFill: coordinator.streamerPreferences.stretchStreamToFill,
+                    onToggleStretchToFill: { enabled in
+                        coordinator.setStretchStreamToFill(enabled)
+                    }
                 )
 
                 VStack {
@@ -864,6 +870,8 @@ struct StreamerView: View {
 
     @ViewBuilder
     private var streamStatsPill: some View {
+        let pos = coordinator.streamerPreferences.statsPosition
+        let anchor: UnitPoint = pos == .left ? .topLeading : (pos == .center ? .top : .topTrailing)
         NativeStreamStatsPill(
             gameTitle: coordinator.gameTitle,
             status: coordinator.statusText,
@@ -874,6 +882,8 @@ struct StreamerView: View {
             style: coordinator.statsDisplayStyle,
             sessionDurationText: coordinator.sessionDurationText
         )
+        .scaleEffect(scumHudStore.isActiveOverlay ? 0.84 : 1.0, anchor: anchor)
+        .opacity(scumHudStore.isActiveOverlay ? 0.78 : 1.0)
         .transition(.opacity.combined(with: .move(edge: .top)))
     }
 

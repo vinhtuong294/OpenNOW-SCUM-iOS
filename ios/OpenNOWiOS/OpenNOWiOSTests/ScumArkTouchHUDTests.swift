@@ -159,13 +159,20 @@ final class ScumArkTouchHUDTests: XCTestCase {
         canvas.frame = CGRect(x: 0, y: 0, width: 874, height: 402)
         canvas.layoutIfNeeded()
 
-        // A. Joystick forward -> W; push outer edge -> W + Shift (Auto-Sprint); drag into lock zone -> Auto-Run locked
+        // A. Joystick forward -> W; push outer edge -> W + Shift (Auto-Sprint with hysteresis); drag into lock zone -> Auto-Run locked
         let origin = CGPoint(x: 170, y: 290)
-        canvas.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 262)) // Walk forward (W)
-        canvas.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 235)) // Outer ring Sprint (W + Shift)
+        canvas.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 270)) // Walk forward (W, ~20pt < 66% radius)
+        XCTAssertFalse(canvas.isJoystickSprintLatched, "Gentle forward walk must not prematurely latch Sprint")
+        canvas.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 255)) // Push past 66% -> Sprint latches (W + Shift)
+        XCTAssertTrue(canvas.isJoystickSprintLatched, "Pushing past 66% radius must latch Sprint")
+        canvas.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 266)) // Slight thumb wobble (~54% radius > 46%) -> stays latched!
+        XCTAssertTrue(canvas.isJoystickSprintLatched, "Slight thumb pullback above 46% must keep Sprint latched (no Shift flicker)")
+        canvas.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 276)) // Pull back below 46% -> Sprint releases cleanly
+        XCTAssertFalse(canvas.isJoystickSprintLatched, "Pulling below 46% must cleanly release Sprint")
         canvas.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 185)) // Slide up to Auto-Run Lock pill
         canvas.simulateJoystickRelease()
         XCTAssertTrue(store.autoRunActive, "Sliding up into KHÓA CHẠY pill should lock Auto-Run")
+        XCTAssertFalse(canvas.isJoystickSprintLatched)
 
         // B. Combat controls: Fire + ADS + Lean Q->E toggle + Interact F + Reload R + Speed Scroll + Check Ammo (Shift+R)
         canvas.simulateButtonDown(.fireRight)
@@ -191,20 +198,36 @@ final class ScumArkTouchHUDTests: XCTestCase {
         store.dispatcher.tapCombo(modifier: .shift, key: .r)
         store.dispatcher.tapCombo(modifier: .ctrl, key: .r)
 
-        // C. Open Inventory (Tab) -> auto-switches to Trackpad Mode & clears movement/lean states
+        // C. Open Inventory (Tab) -> auto-switches to .inventory Trackpad Mode & clears movement/lean states
         store.settings.autoMouseOnTab = true
-        store.triggerInventoryTab()
+        store.triggerInventoryTab(ignoreDebounce: true)
+        XCTAssertEqual(store.overlayMode, .inventory)
         XCTAssertTrue(store.isInventoryMouseMode)
         XCTAssertFalse(store.autoRunActive, "Opening inventory must clear Auto-Run so character stops running")
         XCTAssertEqual(store.leanState, .none, "Opening inventory must clear active lean state")
 
-        // Drag-drop item + right-click context menu + scroll backpack + close Tab
+        // Rapid double-tap within debounce window must NOT desync or close immediately
+        let packetsBeforeDoubleTap = sink.packets.count
+        store.triggerInventoryTab()
+        XCTAssertEqual(store.overlayMode, .inventory, "Rapid double-tap on Tab must be debounced")
+        XCTAssertEqual(sink.packets.count, packetsBeforeDoubleTap, "Debounced tap must emit zero extra Tab packets")
+
+        // Desync recovery: returnToFpsWithoutKey must exit mouse mode WITHOUT sending Tab
+        let packetsBeforeRecovery = sink.packets.count
+        store.returnToFpsWithoutKey()
+        XCTAssertEqual(store.overlayMode, .fps)
+        XCTAssertFalse(store.isInventoryMouseMode)
+        XCTAssertEqual(sink.packets.count, packetsBeforeRecovery, "Chỉ về FPS recovery must emit zero Tab keys")
+
+        // Re-open Tab, drag-drop item + right-click context menu + scroll backpack + close Tab
+        store.triggerInventoryTab(ignoreDebounce: true)
         store.setDragDropHold(true)
         store.dispatcher.moveMouse(dx: 28, dy: 12)
         store.setDragDropHold(false)
         store.dispatcher.tapMouse(3)
         store.dispatcher.scrollWheel(notches: -2)
         store.closeOverlayWithKey(.tab)
+        XCTAssertEqual(store.overlayMode, .fps)
         XCTAssertFalse(store.isInventoryMouseMode)
 
         // D. Direct typing (SCUM server browser) + Chat message (T -> Unicode -> Enter)
@@ -289,11 +312,13 @@ final class ScumArkTouchHUDTests: XCTestCase {
         let store = ScumArkHudStore()
         store.isEnabled = true
         store.settings = ScumArkSettings() // default factory layout
+        store.settings.showSecondaryLeftButtons = true // audit ALL buttons including optional secondary cluster
 
         let profiles: [(name: String, size: CGSize, insets: UIEdgeInsets)] = [
+            ("iPhone12Pro-LandscapeLeft", CGSize(width: 844, height: 390), UIEdgeInsets(top: 0, left: 47, bottom: 21, right: 0)),
+            ("iPhone12Pro-LandscapeRight", CGSize(width: 844, height: 390), UIEdgeInsets(top: 0, left: 0, bottom: 21, right: 47)),
             ("iPhone16Pro-LandscapeLeft", CGSize(width: 874, height: 402), UIEdgeInsets(top: 0, left: 62, bottom: 21, right: 0)),
             ("iPhone16Pro-LandscapeRight", CGSize(width: 874, height: 402), UIEdgeInsets(top: 0, left: 0, bottom: 21, right: 62)),
-            ("iPhone15-LandscapeLeft", CGSize(width: 852, height: 393), UIEdgeInsets(top: 0, left: 59, bottom: 21, right: 0)),
             ("iPhoneSE-Landscape", CGSize(width: 667, height: 375), UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 0))
         ]
 
@@ -398,20 +423,39 @@ final class ScumArkTouchHUDTests: XCTestCase {
                         .position(x: size.width - 24, y: size.height / 2)
                 }
 
-                // Simulated OpenNOW top-left overlay buttons (GameController + Slider)
-                HStack(spacing: 10) {
-                    Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
-                        .overlay(Image(systemName: "gamecontroller.fill").foregroundStyle(.white))
-                    Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
-                        .overlay(Image(systemName: "slider.horizontal.3").foregroundStyle(.white))
+                // Simulated OpenNOW top-left 3 overlay buttons + compact top-right Stats Pill (real iPhone 12 Pro layout)
+                HStack(alignment: .top, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
+                            .overlay(Image(systemName: "gamecontroller.fill").foregroundStyle(.white))
+                        Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
+                            .overlay(Image(systemName: "pip.enter").foregroundStyle(.white))
+                        Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
+                            .overlay(Image(systemName: "slider.horizontal.3").foregroundStyle(.white))
+                    }
                     Spacer()
+                    Text("54:20 left  60 fps  90ms  Wi-Fi  70%")
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.58), in: Capsule())
+                        .scaleEffect(0.84, anchor: .topTrailing)
+                        .opacity(0.78)
                 }
-                .padding(.top, 10)
-                .padding(.leading, max(14, safeInsets.left + 10))
+                .padding(.top, 22)
+                .padding(.horizontal, max(12, max(safeInsets.left, safeInsets.right) + 12))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 // REAL ScumArkTouchHUDLayer
-                ScumArkTouchHUDLayer(store: store, streamControlsVisible: true)
+                ScumArkTouchHUDLayer(
+                    store: store,
+                    streamControlsVisible: true,
+                    statsOverlayVisible: true,
+                    statsPosition: .right,
+                    stretchToFill: true,
+                    onToggleStretchToFill: { _ in }
+                )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
@@ -451,29 +495,62 @@ final class ScumArkTouchHUDTests: XCTestCase {
             add(attachment)
         }
 
-        let proSize = CGSize(width: 874, height: 402)
-        let leftIsland = UIEdgeInsets(top: 0, left: 62, bottom: 21, right: 0)
-        let rightIsland = UIEdgeInsets(top: 0, left: 0, bottom: 21, right: 62)
+        let iPhone12Pro = CGSize(width: 844, height: 390)
+        let leftNotch = UIEdgeInsets(top: 0, left: 47, bottom: 21, right: 0)
+        let rightNotch = UIEdgeInsets(top: 0, left: 0, bottom: 21, right: 47)
 
-        try await renderScenario(filename: "01-fps-landscape-left.png", size: proSize, safeInsets: leftIsland) { _ in }
-        try await renderScenario(filename: "02-fps-landscape-right.png", size: proSize, safeInsets: rightIsland) { _ in }
-        try await renderScenario(filename: "03-extra-drawer.png", size: proSize, safeInsets: leftIsland) { s in
+        try await renderScenario(filename: "01-fps-landscape-left.png", size: iPhone12Pro, safeInsets: leftNotch) { _ in }
+        try await renderScenario(filename: "02-fps-landscape-right.png", size: iPhone12Pro, safeInsets: rightNotch) { _ in }
+        try await renderScenario(filename: "03-extra-drawer.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
             s.showExtraDrawer = true
         }
-        try await renderScenario(filename: "04-inventory-trackpad.png", size: proSize, safeInsets: leftIsland) { s in
-            s.isInventoryMouseMode = true
+        try await renderScenario(filename: "04-inventory-trackpad.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.overlayMode = .inventory
         }
-        try await renderScenario(filename: "05-chat-direct-typing.png", size: proSize, safeInsets: leftIsland) { s in
+        try await renderScenario(filename: "05-chat-direct-typing.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
             s.showChatSheet = true
         }
-        try await renderScenario(filename: "06-settings-gyro.png", size: proSize, safeInsets: leftIsland) { s in
+        try await renderScenario(filename: "06-settings-gyro.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
             s.settings.gyroMode = .adsOnly
             s.showSettingsSheet = true
         }
         try await renderScenario(filename: "07-iphone-se-compact.png", size: CGSize(width: 667, height: 375), safeInsets: .zero) { _ in }
     }
 
-    // MARK: - 6. Least-Crowded Server Selection & #2 Automatic Failover
+    // MARK: - 6. Smart Low-Ping ("Nhanh nhất") & Least-Crowded Server Ranking + #2 Automatic Failover
+
+    func testFastestLowPingRankingPrefersJapanAndLowPingFallback() {
+        let sampleZones: [PrintedWasteZone] = [
+            PrintedWasteZone(id: "NP-TYO-01", title: "Japan", region: "JP", regionLabel: "Japan",
+                queuePosition: 35, etaMs: 700_000, zoneUrl: "https://ap-japan.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 90, isMeasuring: false, regionSuffix: "01"),
+            PrintedWasteZone(id: "NP-SJC6-06", title: "US California North", region: "US", regionLabel: "North America",
+                queuePosition: 12, etaMs: 220_000, zoneUrl: "https://us-california-north.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 189, isMeasuring: false, regionSuffix: "06"),
+            PrintedWasteZone(id: "NP-CHI-02", title: "US Illinois", region: "US", regionLabel: "North America",
+                queuePosition: 4, etaMs: 80_000, zoneUrl: "https://us-illinois.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 248, isMeasuring: false, regionSuffix: "02"),
+            PrintedWasteZone(id: "NP-FRK-05", title: "Germany", region: "EU", regionLabel: "Europe",
+                queuePosition: 6, etaMs: 110_000, zoneUrl: "https://eu-germany.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 266, isMeasuring: false, regionSuffix: "05")
+        ]
+
+        let fastest = rankedFastestPrintedWasteZones(in: sampleZones)
+        XCTAssertEqual(fastest.first?.id, "NP-TYO-01", "Nhanh nhất must pick Japan (90ms) over 248ms Illinois")
+        XCTAssertEqual(fastest[1].id, "NP-SJC6-06", "#2 low-ping fallback must pick California North (189ms), not 266ms Germany")
+
+        let lowPingFallbacks = fallbackPrintedWasteZoneURLs(
+            excluding: fastest[0].zoneUrl,
+            in: sampleZones,
+            enabled: true,
+            preferLowPing: true,
+            limit: 2
+        )
+        XCTAssertEqual(lowPingFallbacks, [
+            "https://us-california-north.cloudmatchbeta.nvidiagrid.net/",
+            "https://us-illinois.cloudmatchbeta.nvidiagrid.net/"
+        ])
+    }
 
     func testLeastCrowdedServerRankingAndDistinctFallbackSelection() {
         let sampleZones: [PrintedWasteZone] = [

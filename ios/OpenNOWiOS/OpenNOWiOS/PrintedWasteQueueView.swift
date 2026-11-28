@@ -174,17 +174,73 @@ func rankedLeastCrowdedPrintedWasteZones(in zones: [PrintedWasteZone]) -> [Print
     }
 }
 
-/// Returns ordered backup server URLs (distinct from `primaryUrl`) starting with the #2 least-crowded server.
+/// Ranks distinct GeForce NOW regional routes for lowest real-world latency first while preferring
+/// shorter queues among servers within +40 ms of the best ping (e.g., Japan ~90 ms beats US 248 ms).
+/// Guarantees index 0 (#1 fastest) and index 1 (#2 fallback) point to distinct server hosts.
+func rankedFastestPrintedWasteZones(in zones: [PrintedWasteZone]) -> [PrintedWasteZone] {
+    let allowed = zones.filter {
+        $0.queuePosition >= 0
+            && !StreamZonePolicy.isBlocked($0.id)
+            && !StreamZonePolicy.isBlocked($0.zoneUrl)
+    }
+    guard !allowed.isEmpty else { return [] }
+
+    let byRoute = Dictionary(grouping: allowed, by: { $0.zoneUrl.lowercased() })
+    let bestPerRoute: [PrintedWasteZone] = byRoute.values.compactMap { group in
+        group.min { lhs, rhs in
+            if lhs.queuePosition != rhs.queuePosition { return lhs.queuePosition < rhs.queuePosition }
+            let lp = lhs.pingMs ?? .max
+            let rp = rhs.pingMs ?? .max
+            if lp != rp { return lp < rp }
+            return lhs.id < rhs.id
+        }
+    }
+
+    if let minPing = bestPerRoute.compactMap(\.pingMs).min() {
+        let lowPingBand = minPing + 40
+        return bestPerRoute.sorted { lhs, rhs in
+            let lp = lhs.pingMs ?? .max
+            let rp = rhs.pingMs ?? .max
+            let lhsInBand = lp <= lowPingBand
+            let rhsInBand = rp <= lowPingBand
+            if lhsInBand != rhsInBand { return lhsInBand }
+            if lhsInBand && rhsInBand {
+                // Within the low-ping band, prefer clearly shorter queue then lower ping
+                if lhs.queuePosition != rhs.queuePosition { return lhs.queuePosition < rhs.queuePosition }
+                if lp != rp { return lp < rp }
+                return lhs.id < rhs.id
+            }
+            if lp != rp { return lp < rp }
+            if lhs.queuePosition != rhs.queuePosition { return lhs.queuePosition < rhs.queuePosition }
+            return lhs.id < rhs.id
+        }
+    }
+
+    // Before TCP pings finish, prefer shortest queue (and Asia-Pacific if tied)
+    return bestPerRoute.sorted { lhs, rhs in
+        let lhsAP = lhs.zoneUrl.lowercased().contains("ap-japan")
+        let rhsAP = rhs.zoneUrl.lowercased().contains("ap-japan")
+        if lhsAP != rhsAP { return lhsAP }
+        if lhs.queuePosition != rhs.queuePosition { return lhs.queuePosition < rhs.queuePosition }
+        return lhs.id < rhs.id
+    }
+}
+
+/// Returns ordered backup server URLs (distinct from `primaryUrl`) starting with the #2 server.
 func fallbackPrintedWasteZoneURLs(
     excluding primaryUrl: String?,
     in zones: [PrintedWasteZone],
     enabled: Bool,
+    preferLowPing: Bool = false,
     limit: Int = 2
 ) -> [String] {
     guard enabled, limit > 0 else { return [] }
     let primaryNormalized = primaryUrl?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let ordered = preferLowPing
+        ? rankedFastestPrintedWasteZones(in: zones)
+        : rankedLeastCrowdedPrintedWasteZones(in: zones)
     var result: [String] = []
-    for candidate in rankedLeastCrowdedPrintedWasteZones(in: zones) {
+    for candidate in ordered {
         let normalized = candidate.zoneUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if normalized == primaryNormalized { continue }
         if !result.contains(where: { $0.lowercased() == normalized }) {
@@ -240,7 +296,7 @@ struct PrintedWasteQueueView: View {
     @State private var zones: [PrintedWasteZone] = []
     @State private var regionGroups: [(region: String, locations: [PrintedWasteLocation])] = []
     @State private var loadGeneration = UUID()
-    @State private var routingPreference: RoutingPreference = .leastCrowded
+    @State private var routingPreference: RoutingPreference = .fastest
     @State private var selectedZoneId: String?
     @State private var autoFallbackToSecond = true
     @State private var isLoading = true
@@ -249,15 +305,15 @@ struct PrintedWasteQueueView: View {
     @State private var lastClosestZoneId: String?
 
     private enum RoutingPreference: Hashable {
+        case fastest
         case leastCrowded
-        case auto
         case closest
         case manual
 
         var title: String {
             switch self {
+            case .fastest: return "Nhanh nhất"
             case .leastCrowded: return "Vắng nhất"
-            case .auto: return "Tự động"
             case .closest: return "Gần nhất"
             case .manual: return "Tự chọn"
             }
@@ -268,6 +324,14 @@ struct PrintedWasteQueueView: View {
         zones.contains(where: \.isMeasuring)
     }
 
+    private var rankedFastest: [PrintedWasteZone] {
+        rankedFastestPrintedWasteZones(in: zones)
+    }
+
+    private var fastestFirstZone: PrintedWasteZone? {
+        rankedFastest.first
+    }
+
     private var rankedLeastCrowded: [PrintedWasteZone] {
         rankedLeastCrowdedPrintedWasteZones(in: zones)
     }
@@ -276,9 +340,14 @@ struct PrintedWasteQueueView: View {
         rankedLeastCrowded.first
     }
 
-    private var leastCrowdedSecondZone: PrintedWasteZone? {
+    private var prefersLowPingFallback: Bool {
+        routingPreference == .fastest || routingPreference == .closest
+    }
+
+    private var backupFallbackZone: PrintedWasteZone? {
         let primaryUrl = selectedZoneUrl?.lowercased()
-        return rankedLeastCrowded.first(where: { $0.zoneUrl.lowercased() != primaryUrl })
+        let ranked = prefersLowPingFallback ? rankedFastest : rankedLeastCrowded
+        return ranked.first(where: { $0.zoneUrl.lowercased() != primaryUrl })
     }
 
     private var computedAutoZone: PrintedWasteZone? {
@@ -344,27 +413,27 @@ struct PrintedWasteQueueView: View {
 
     private var selectedZoneUrl: String? {
         switch routingPreference {
+        case .fastest:
+            return fastestFirstZone?.zoneUrl ?? autoZone?.zoneUrl
         case .leastCrowded:
             return leastCrowdedFirstZone?.zoneUrl ?? autoZone?.zoneUrl
-        case .auto:
-            return autoZone?.zoneUrl
         case .closest:
             return closestZone?.zoneUrl ?? autoZone?.zoneUrl
         case .manual:
-            return zones.first(where: { $0.id == selectedZoneId })?.zoneUrl ?? leastCrowdedFirstZone?.zoneUrl ?? autoZone?.zoneUrl
+            return zones.first(where: { $0.id == selectedZoneId })?.zoneUrl ?? fastestFirstZone?.zoneUrl ?? autoZone?.zoneUrl
         }
     }
 
     private var selectedRoutingZone: PrintedWasteZone? {
         switch routingPreference {
+        case .fastest:
+            return fastestFirstZone ?? autoZone
         case .leastCrowded:
             return leastCrowdedFirstZone ?? autoZone
-        case .auto:
-            return autoZone
         case .closest:
             return closestZone ?? autoZone
         case .manual:
-            return zones.first(where: { $0.id == selectedZoneId }) ?? leastCrowdedFirstZone ?? autoZone
+            return zones.first(where: { $0.id == selectedZoneId }) ?? fastestFirstZone ?? autoZone
         }
     }
 
@@ -373,6 +442,7 @@ struct PrintedWasteQueueView: View {
             excluding: selectedZoneUrl,
             in: zones,
             enabled: autoFallbackToSecond,
+            preferLowPing: prefersLowPingFallback,
             limit: 2
         )
     }
@@ -498,15 +568,15 @@ struct PrintedWasteQueueView: View {
 
     private var routingPicker: some View {
         Picker("Routing", selection: $routingPreference) {
+            Text(RoutingPreference.fastest.title).tag(RoutingPreference.fastest)
             Text(RoutingPreference.leastCrowded.title).tag(RoutingPreference.leastCrowded)
-            Text(RoutingPreference.auto.title).tag(RoutingPreference.auto)
             Text(RoutingPreference.closest.title).tag(RoutingPreference.closest)
             Text(RoutingPreference.manual.title).tag(RoutingPreference.manual)
         }
     }
 
     private func leastCrowdedRank(for location: PrintedWasteLocation) -> Int? {
-        let ranked = rankedLeastCrowded
+        let ranked = prefersLowPingFallback ? rankedFastest : rankedLeastCrowded
         if let first = ranked.first, location.zoneIDs.contains(first.id) { return 1 }
         if ranked.count > 1, location.zoneIDs.contains(ranked[1].id) { return 2 }
         return nil
@@ -550,20 +620,32 @@ struct PrintedWasteQueueView: View {
                     .font(.headline)
                     .lineLimit(2)
                 if let primary = selectedRoutingZone {
-                    let prefix = routingPreference == .leastCrowded ? "#1 Vắng nhất: " : (routingPreference == .manual ? "Tự chọn: " : "")
-                    Text("\(prefix)\(primary.title) (\(primary.queuePosition) chờ)")
+                    let prefix: String = {
+                        switch routingPreference {
+                        case .fastest: return "#1 Nhanh nhất: "
+                        case .leastCrowded: return "#1 Vắng nhất: "
+                        case .closest: return "Gần nhất: "
+                        case .manual: return "Tự chọn: "
+                        }
+                    }()
+                    let pingSuffix = primary.pingMs.map { " · \($0)ms" } ?? ""
+                    Text("\(prefix)\(primary.title) (\(primary.queuePosition) chờ\(pingSuffix))")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.primary)
                 } else {
-                    Text("Vắng nhất (Tự động)")
+                    Text("Nhanh nhất (Tự động)")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                if autoFallbackToSecond, let backup = leastCrowdedSecondZone {
-                    Text("Dự phòng nếu lỗi (#2): \(backup.title) (\(backup.queuePosition) chờ)")
+                if autoFallbackToSecond, let backup = backupFallbackZone {
+                    let backupPing = backup.pingMs.map { " · \($0)ms" } ?? ""
+                    Text("Dự phòng nếu lỗi (#2): \(backup.title) (\(backup.queuePosition) chờ\(backupPing))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Text("Mẹo VN: ưu tiên Japan (~90ms), tắt VPN sau khi vào hàng đợi để giảm ping.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 if let updatedAt = selectedRoutingZone?.lastUpdated, updatedAt.isFinite {
                     Text("Updated \(Date(timeIntervalSince1970: updatedAt), style: .relative) ago")
                         .font(OpenNOWFont.overline)
@@ -578,7 +660,7 @@ struct PrintedWasteQueueView: View {
         VStack(spacing: 10) {
             Divider()
 
-            Toggle("Tự chuyển sang server vắng nhì nếu lỗi", isOn: $autoFallbackToSecond)
+            Toggle("Tự chuyển sang server dự phòng (#2) nếu lỗi", isOn: $autoFallbackToSecond)
                 .font(.caption.weight(.medium))
                 .tint(accent.color)
 
@@ -905,9 +987,9 @@ private struct ZoneRow: View {
         statusText(zone.queuePosition >= 0 ? "Queue \(zone.queuePosition)" : "Queue unavailable",
                    color: zone.queuePosition >= 0 ? queueColor(zone.queuePosition) : .secondary)
         if leastCrowdedRank == 1 {
-            statusText("#1 Vắng nhất", color: .green)
+            statusText("#1 Ưu tiên", color: .green)
         } else if leastCrowdedRank == 2 {
-            statusText("#2 Vắng nhì", color: .cyan)
+            statusText("#2 Dự phòng", color: .cyan)
         }
         if let gpuTier { statusText(gpuTier, color: .secondary) }
         if isAuto {
