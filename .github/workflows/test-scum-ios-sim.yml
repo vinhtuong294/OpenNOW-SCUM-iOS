@@ -1,0 +1,76 @@
+name: Test SCUM iOS HUD on Simulator
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  simulator-test:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode and find iOS Simulator
+        id: sim
+        run: |
+          NEWEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Selecting: $NEWEST_XCODE"
+          sudo xcode-select -s "$NEWEST_XCODE/Contents/Developer"
+          xcodebuild -version
+          xcrun simctl list devices available iPhone
+          UDID=$(xcrun simctl list devices available iPhone -j | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)['devices']
+          candidates = []
+          for rt, devs in data.items():
+              if 'iOS' not in rt: continue
+              for d in devs:
+                  if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
+                      candidates.append((rt, d['name'], d['udid']))
+          # Prefer latest iOS runtime and Pro iPhone
+          candidates.sort(key=lambda x: (x[0], 'Pro' in x[1], x[1]))
+          print(candidates[-1][2])
+          ")
+          echo "Selected simulator UDID: $UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare vendored native libraries
+        run: |
+          python3 ios/OpenNOWiOS/BuildScripts/prepare-native-libraries.py
+
+      - name: Run ScumArkTouchHUDTests on iOS Simulator
+        run: |
+          rm -rf /tmp/scum-hud-screenshots TestResults.xcresult
+          set -o pipefail
+          xcodebuild test \
+            -project ios/OpenNOWiOS/OpenNOWiOS.xcodeproj \
+            -scheme OpenNOWiOS \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -only-testing:OpenNOWiOSTests/ScumArkTouchHUDTests \
+            -resultBundlePath TestResults.xcresult \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" | tee simulator-test.log
+
+      - name: Collect Screenshots & Test Log
+        if: always()
+        run: |
+          mkdir -p test-output/screenshots test-output/xcresult-attachments
+          cp -f simulator-test.log test-output/ 2>/dev/null || true
+          cp -f /tmp/scum-hud-screenshots/*.png test-output/screenshots/ 2>/dev/null || true
+          if [ -d TestResults.xcresult ]; then
+            xcrun xcresulttool export attachments --path TestResults.xcresult --output-path test-output/xcresult-attachments 2>&1 || true
+          fi
+          find test-output -maxdepth 3 -ls || true
+
+      - name: Upload SCUM Simulator Test Results & Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: SCUM-iOS-Simulator-Test-Results
+          path: test-output
+          retention-days: 14

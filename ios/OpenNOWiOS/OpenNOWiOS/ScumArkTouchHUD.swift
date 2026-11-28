@@ -451,6 +451,25 @@ final class ScumArkHudStore: ObservableObject {
         }
     }
 
+    static func gyroDelta(
+        rate: CMRotationRate,
+        orientation: UIInterfaceOrientation,
+        sensitivity: Double,
+        invertY: Bool
+    ) -> CGPoint {
+        let flip: Double = (orientation == .landscapeLeft) ? -1.0 : 1.0
+        let yawRate = -rate.x * flip
+        let pitchRate = -rate.y * flip * (invertY ? -1.0 : 1.0)
+
+        let deadzone = 0.035
+        let cleanYaw = abs(yawRate) > deadzone ? yawRate : 0
+        let cleanPitch = abs(pitchRate) > deadzone ? pitchRate : 0
+        guard cleanYaw != 0 || cleanPitch != 0 else { return .zero }
+
+        let gain = 6.5 * sensitivity
+        return CGPoint(x: CGFloat(cleanYaw * gain), y: CGFloat(cleanPitch * gain))
+    }
+
     private func handleGyroSample(_ rate: CMRotationRate) {
         guard isEnabled, !isInventoryMouseMode, !isEditingLayout else { return }
         switch settings.gyroMode {
@@ -468,18 +487,14 @@ final class ScumArkHudStore: ObservableObject {
             .first(where: { $0.activationState == .foregroundActive })?
             .interfaceOrientation ?? .landscapeRight
 
-        let flip: Double = (orientation == .landscapeLeft) ? -1.0 : 1.0
-        let yawRate = -rate.x * flip
-        let pitchRate = -rate.y * flip * (settings.invertY ? -1.0 : 1.0)
-
-        // Small noise deadzone prevents idle sensor drift
-        let deadzone = 0.035
-        let cleanYaw = abs(yawRate) > deadzone ? yawRate : 0
-        let cleanPitch = abs(pitchRate) > deadzone ? pitchRate : 0
-        guard cleanYaw != 0 || cleanPitch != 0 else { return }
-
-        let gain = 6.5 * settings.gyroSensitivity
-        dispatcher.moveMouse(dx: CGFloat(cleanYaw * gain), dy: CGFloat(cleanPitch * gain))
+        let delta = Self.gyroDelta(
+            rate: rate,
+            orientation: orientation,
+            sensitivity: settings.gyroSensitivity,
+            invertY: settings.invertY
+        )
+        guard delta != .zero else { return }
+        dispatcher.moveMouse(dx: delta.x, dy: delta.y)
     }
 
     func configureForSession(gameTitle: String, inputBridge: NativeStreamInputBridge) {
@@ -832,7 +847,7 @@ private final class ScumArkButtonNode: UIView {
     }
 }
 
-private final class ScumArkTouchCanvasView: UIView {
+final class ScumArkTouchCanvasView: UIView {
     private enum TouchRole {
         case joystick(origin: CGPoint)
         case look(lastPoint: CGPoint, startPoint: CGPoint, startTime: TimeInterval, moved: Bool)
@@ -867,12 +882,50 @@ private final class ScumArkTouchCanvasView: UIView {
     private var lastBoundsSize: CGSize = .zero
     private var lastSafeInsets: UIEdgeInsets = .zero
 
+    /// Optional override used only by automated Simulator layout tests to simulate Dynamic Island insets.
+    var testOverrideSafeAreaInsets: UIEdgeInsets? {
+        didSet { syncFromStore() }
+    }
+
+    var renderedSafeLayoutRect: CGRect { safeLayoutRect }
+    var renderedButtonFrames: [ScumHudButtonID: CGRect] {
+        var result: [ScumHudButtonID: CGRect] = [:]
+        for (id, node) in buttonNodes where !node.isHidden {
+            result[id] = node.frame
+        }
+        return result
+    }
+    var renderedHotbarFrames: [CGRect] {
+        hotbarButtons.compactMap { $0.1.isHidden ? nil : $0.1.frame }
+    }
+    var renderedStickFrame: CGRect { stickBaseRing.frame }
+
+    func simulateJoystickDrag(origin: CGPoint, to point: CGPoint) {
+        stickActive = true
+        stickOrigin = origin
+        updateJoystickVisual(to: point)
+    }
+
+    func simulateJoystickRelease() {
+        let shouldLock = stickInLockZone
+        stickActive = false
+        stickInLockZone = false
+        stickLockPill.isHidden = true
+        store.dispatcher.setJoystickKeys([])
+        if shouldLock { store.setAutoRun(true) }
+        syncFromStore()
+    }
+
+    func simulateButtonDown(_ id: ScumHudButtonID) { handleButtonDown(id) }
+    func simulateButtonUp(_ id: ScumHudButtonID) { handleButtonUp(id) }
+
     private var safeLayoutRect: CGRect {
+        let activeInsets = testOverrideSafeAreaInsets ?? safeAreaInsets
         let insets = UIEdgeInsets(
-            top: max(safeAreaInsets.top, 4),
-            left: max(safeAreaInsets.left, 8),
-            bottom: max(safeAreaInsets.bottom, 6),
-            right: max(safeAreaInsets.right, 8)
+            top: max(activeInsets.top, 4),
+            left: max(activeInsets.left, 8),
+            bottom: max(activeInsets.bottom, 6),
+            right: max(activeInsets.right, 8)
         )
         let insetRect = bounds.inset(by: insets)
         return (insetRect.width > 40 && insetRect.height > 40) ? insetRect : bounds

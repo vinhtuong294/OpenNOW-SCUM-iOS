@@ -1,0 +1,474 @@
+import CoreMotion
+import SwiftUI
+import UIKit
+import XCTest
+
+#if canImport(OpenNOWiOS)
+@testable import OpenNOWiOS
+#endif
+
+#if os(iOS) && canImport(WebRTC)
+
+private final class RecordingStreamInputSink: NativeStreamInputSink {
+    struct Packet {
+        let reliable: Bool
+        let data: Data
+    }
+
+    private let lock = NSLock()
+    private var storage: [Packet] = []
+
+    var packets: [Packet] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func reset() {
+        lock.lock()
+        storage.removeAll()
+        lock.unlock()
+    }
+
+    func sendReliableInput(_ data: Data) {
+        lock.lock()
+        storage.append(Packet(reliable: true, data: data))
+        lock.unlock()
+    }
+
+    func sendPartiallyReliableInput(_ data: Data) {
+        lock.lock()
+        storage.append(Packet(reliable: false, data: data))
+        lock.unlock()
+    }
+
+    func logInputEvent(_ message: String) {}
+}
+
+@MainActor
+final class ScumArkTouchHUDTests: XCTestCase {
+
+    private func makeScumCloudGame() -> CloudGame {
+        CloudGame(
+            id: "37b56bdc-829e-457c-8ec6-3d0accd3b9ec",
+            title: "SCUM",
+            genre: "Survival",
+            platform: "PC",
+            icon: "",
+            imageUrl: nil,
+            launchAppId: "513710",
+            launchOptions: [
+                GameLaunchOption(
+                    storefront: "STEAM",
+                    appId: "513710",
+                    supportedControls: ["KEYBOARD_AND_MOUSE"]
+                )
+            ],
+            uuid: "37b56bdc-829e-457c-8ec6-3d0accd3b9ec",
+            summary: "Open-world survival game SCUM on GeForce NOW.",
+            longDescription: nil,
+            publisher: "Jagex",
+            developer: "Gamepires",
+            releaseDate: nil,
+            featureLabels: ["KEYBOARD_AND_MOUSE"],
+            tags: ["Survival", "Open World"],
+            stores: ["STEAM"],
+            playType: "MAIN",
+            membershipTierLabel: nil,
+            catalogSectionId: nil,
+            catalogSectionTitle: nil,
+            contentRatings: nil
+        )
+    }
+
+    private func makeBridgeAndSink() -> (NativeStreamInputBridge, RecordingStreamInputSink) {
+        let bridge = NativeStreamInputBridge()
+        let sink = RecordingStreamInputSink()
+        bridge.sink = sink
+        bridge.configure(protocolVersion: 2, partiallyReliableGamepadMask: 0)
+        return (bridge, sink)
+    }
+
+    private func decodePacketType(_ data: Data) -> UInt32? {
+        var bytes = [UInt8](data)
+        if bytes.first == 0x23, bytes.count >= 10 {
+            bytes.removeFirst(9)
+            if bytes.first == 0x26, bytes.count >= 5 { bytes.removeFirst(4) }
+            if bytes.first == 0x21, bytes.count >= 3 { bytes.removeFirst(3) }
+            else if bytes.first == 0x22 { bytes.removeFirst() }
+        } else if bytes.first == 0x22 {
+            bytes.removeFirst()
+        }
+        guard bytes.count >= 4 else { return nil }
+        return (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[$1]) << ($1 * 8) }
+    }
+
+    private func decodeKeyEvent(_ data: Data) -> (type: UInt32, vk: UInt16, modifiers: UInt16)? {
+        var bytes = [UInt8](data)
+        if bytes.first == 0x22 { bytes.removeFirst() }
+        guard bytes.count == 18 else { return nil }
+        let type = (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[$1]) << ($1 * 8) }
+        guard type == 3 || type == 4 else { return nil }
+        let vk = UInt16(bytes[4]) << 8 | UInt16(bytes[5])
+        let mods = UInt16(bytes[6]) << 8 | UInt16(bytes[7])
+        return (type, vk, mods)
+    }
+
+    private func assertAllPacketsValidForNativeNVST(_ packets: [RecordingStreamInputSink.Packet]) throws {
+        XCTAssertFalse(packets.isEmpty, "Expected input packets to be emitted")
+        for (idx, packet) in packets.enumerated() {
+            let translated = try NativeStreamNVSTInput.translate(
+                packet.data,
+                timestamp: UInt64(1_000_000 + idx * 16_000),
+                sequence: UInt16(idx + 1)
+            )
+            XCTAssertFalse(translated.isEmpty, "Packet #\(idx) produced empty NVST output")
+        }
+    }
+
+    // MARK: - 1. Real SCUM GeForce NOW Catalog & Auto-Activation
+
+    func testScumGeForceNOWCatalogAndAutoActivation() {
+        let scumGame = makeScumCloudGame()
+        XCTAssertFalse(
+            NativeTouchSupport.catalogClaimsTouchSupport(scumGame),
+            "SCUM on GFN is keyboard+mouse only and must not claim native touchscreen support"
+        )
+
+        let (bridge, _) = makeBridgeAndSink()
+        let store = ScumArkHudStore()
+        store.isEnabled = false
+
+        // Non-SCUM game should not auto-enable SCUM HUD
+        store.configureForSession(gameTitle: "Fortnite", inputBridge: bridge)
+        XCTAssertFalse(store.isEnabled)
+
+        // Real SCUM session on GeForce NOW auto-enables SCUM ARK HUD
+        store.configureForSession(gameTitle: scumGame.title, inputBridge: bridge)
+        XCTAssertTrue(store.isEnabled)
+    }
+
+    // MARK: - 2. Full SCUM Wire-Level NVST & WebRTC Gameplay Simulation
+
+    func testScumMovementCombatInventoryChatAndZeroStuckKeys() async throws {
+        let (bridge, sink) = makeBridgeAndSink()
+        let store = ScumArkHudStore()
+        store.configureForSession(gameTitle: makeScumCloudGame().title, inputBridge: bridge)
+
+        let canvas = ScumArkTouchCanvasView(store: store)
+        canvas.frame = CGRect(x: 0, y: 0, width: 874, height: 402)
+        canvas.layoutIfNeeded()
+
+        // A. Joystick forward -> W; push outer edge -> W + Shift (Auto-Sprint); drag into lock zone -> Auto-Run locked
+        let origin = CGPoint(x: 170, y: 290)
+        canvas.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 262)) // Walk forward (W)
+        canvas.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 235)) // Outer ring Sprint (W + Shift)
+        canvas.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 185)) // Slide up to Auto-Run Lock pill
+        canvas.simulateJoystickRelease()
+        XCTAssertTrue(store.autoRunActive, "Sliding up into KHÓA CHẠY pill should lock Auto-Run")
+
+        // B. Combat controls: Fire + ADS + Lean Q->E toggle + Interact F + Reload R + Speed Scroll + Check Ammo (Shift+R)
+        canvas.simulateButtonDown(.fireRight)
+        store.dispatcher.moveMouse(dx: 14, dy: -6) // Drag-to-aim while firing
+        canvas.simulateButtonUp(.fireRight)
+
+        canvas.simulateButtonDown(.ads)
+        canvas.simulateButtonUp(.ads)
+
+        // Lean toggle Q -> E should release Q before pressing E
+        store.settings.leanToggleMode = true
+        canvas.simulateButtonDown(.leanLeft)
+        XCTAssertEqual(store.leanState, .left)
+        canvas.simulateButtonDown(.leanRight)
+        XCTAssertEqual(store.leanState, .right)
+
+        canvas.simulateButtonDown(.interact)
+        canvas.simulateButtonUp(.interact)
+        canvas.simulateButtonDown(.speedUp)
+        canvas.simulateButtonDown(.speedDown)
+
+        // Combos: Check Ammo (Shift+R) & Clear Jam (Ctrl+R)
+        store.dispatcher.tapCombo(modifier: .shift, key: .r)
+        store.dispatcher.tapCombo(modifier: .ctrl, key: .r)
+
+        // C. Open Inventory (Tab) -> auto-switches to Trackpad Mode & clears movement/lean states
+        store.settings.autoMouseOnTab = true
+        store.triggerInventoryTab()
+        XCTAssertTrue(store.isInventoryMouseMode)
+        XCTAssertFalse(store.autoRunActive, "Opening inventory must clear Auto-Run so character stops running")
+        XCTAssertEqual(store.leanState, .none, "Opening inventory must clear active lean state")
+
+        // Drag-drop item + right-click context menu + scroll backpack + close Tab
+        store.setDragDropHold(true)
+        store.dispatcher.moveMouse(dx: 28, dy: 12)
+        store.setDragDropHold(false)
+        store.dispatcher.tapMouse(3)
+        store.dispatcher.scrollWheel(notches: -2)
+        store.closeOverlayWithKey(.tab)
+        XCTAssertFalse(store.isInventoryMouseMode)
+
+        // D. Direct typing (SCUM server browser) + Chat message (T -> Unicode -> Enter)
+        store.dispatcher.sendDirectText("SCUM Official EU #12", pressEnter: true)
+        store.dispatcher.sendChatMessage("Friendly! Don't shoot!")
+
+        // Wait for async mouse coalesce & delayed tap releases to flush completely
+        try await Task.sleep(nanoseconds: 550_000_000)
+
+        // Release all and verify balanced keyDown/keyUp counts (ZERO stuck keys!)
+        store.releaseAllInputs()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let captured = sink.packets
+        try assertAllPacketsValidForNativeNVST(captured)
+
+        // Verify keyDown == keyUp balance per virtual key (zero leaked keys)
+        var balanceByVK: [UInt16: Int] = [:]
+        var mouseBalance: [UInt8: Int] = [:]
+        var sawMouseMove = false
+        var sawMouseWheel = false
+        var sawUnicode = false
+
+        for p in captured {
+            if let k = decodeKeyEvent(p.data) {
+                balanceByVK[k.vk, default: 0] += (k.type == 3 ? 1 : -1)
+            }
+            if let type = decodePacketType(p.data) {
+                if type == 7 { sawMouseMove = true }
+                if type == 10 { sawMouseWheel = true }
+                if type == 23 { sawUnicode = true }
+                if type == 8 || type == 9 {
+                    var bytes = [UInt8](p.data)
+                    if bytes.first == 0x22 { bytes.removeFirst() }
+                    if bytes.count >= 5 {
+                        mouseBalance[bytes[4], default: 0] += (type == 8 ? 1 : -1)
+                    }
+                }
+            }
+        }
+
+        XCTAssertTrue(sawMouseMove, "Expected mouse relative move packets")
+        XCTAssertTrue(sawMouseWheel, "Expected mouse wheel packets")
+        XCTAssertTrue(sawUnicode, "Expected UTF-8 direct/chat text packets")
+        XCTAssertNotNil(balanceByVK[0x57], "Expected W key packets")
+        XCTAssertNotNil(balanceByVK[0xa0], "Expected Shift key packets")
+        XCTAssertNotNil(balanceByVK[0x09], "Expected Tab key packets")
+        XCTAssertNotNil(balanceByVK[0x52], "Expected R key packets")
+        XCTAssertNotNil(balanceByVK[0x46], "Expected F key packets")
+
+        for (vk, net) in balanceByVK {
+            XCTAssertEqual(net, 0, "Stuck key detected for VK 0x\(String(vk, radix: 16)): net=\(net)")
+        }
+        for (btn, net) in mouseBalance {
+            XCTAssertEqual(net, 0, "Stuck mouse button detected for button \(btn): net=\(net)")
+        }
+    }
+
+    // MARK: - 3. Gyroscope Landscape Flip & Noise Deadzone
+
+    func testGyroOrientationFlipAndDeadzone() {
+        let noise = CMRotationRate(x: 0.01, y: -0.02, z: 0.01)
+        XCTAssertEqual(
+            ScumArkHudStore.gyroDelta(rate: noise, orientation: .landscapeRight, sensitivity: 1.0, invertY: false),
+            .zero,
+            "Idle sensor jitter below deadzone must produce zero cursor drift"
+        )
+
+        let turn = CMRotationRate(x: 0.5, y: 0.3, z: 0)
+        let rightDelta = ScumArkHudStore.gyroDelta(rate: turn, orientation: .landscapeRight, sensitivity: 1.0, invertY: false)
+        let leftDelta = ScumArkHudStore.gyroDelta(rate: turn, orientation: .landscapeLeft, sensitivity: 1.0, invertY: false)
+        XCTAssertEqual(rightDelta.x, -leftDelta.x, accuracy: 0.001, "Flipping landscape 180° must invert gyro yaw")
+        XCTAssertEqual(rightDelta.y, -leftDelta.y, accuracy: 0.001, "Flipping landscape 180° must invert gyro pitch")
+
+        let invertedY = ScumArkHudStore.gyroDelta(rate: turn, orientation: .landscapeRight, sensitivity: 1.0, invertY: true)
+        XCTAssertEqual(rightDelta.y, -invertedY.y, accuracy: 0.001, "Invert Y setting must flip vertical axis")
+    }
+
+    // MARK: - 4. Geometric Safe-Area & Zero-Overlap Audit Across Rotations & Screen Sizes
+
+    func testSafeAreaClearanceAndButtonSpacingAcrossDevicesAndRotations() {
+        let store = ScumArkHudStore()
+        store.isEnabled = true
+        store.settings = ScumArkSettings() // default factory layout
+
+        let profiles: [(name: String, size: CGSize, insets: UIEdgeInsets)] = [
+            ("iPhone16Pro-LandscapeLeft", CGSize(width: 874, height: 402), UIEdgeInsets(top: 0, left: 62, bottom: 21, right: 0)),
+            ("iPhone16Pro-LandscapeRight", CGSize(width: 874, height: 402), UIEdgeInsets(top: 0, left: 0, bottom: 21, right: 62)),
+            ("iPhone15-LandscapeLeft", CGSize(width: 852, height: 393), UIEdgeInsets(top: 0, left: 59, bottom: 21, right: 0)),
+            ("iPhoneSE-Landscape", CGSize(width: 667, height: 375), UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 0))
+        ]
+
+        var reportLines: [String] = []
+        for profile in profiles {
+            let canvas = ScumArkTouchCanvasView(store: store)
+            canvas.frame = CGRect(origin: .zero, size: profile.size)
+            canvas.testOverrideSafeAreaInsets = profile.insets
+            canvas.layoutIfNeeded()
+
+            let safe = canvas.renderedSafeLayoutRect
+            let frames = canvas.renderedButtonFrames
+            XCTAssertEqual(frames.count, ScumHudButtonID.allCases.count, "\(profile.name): all buttons should render")
+
+            // Check no button clips outside physical screen bounds or into Dynamic Island
+            for (id, frame) in frames {
+                XCTAssertGreaterThanOrEqual(frame.minX, profile.insets.left - 2,
+                    "\(profile.name): \(id.rawValue) overlaps left Dynamic Island/Notch (minX=\(frame.minX), inset=\(profile.insets.left))")
+                XCTAssertLessThanOrEqual(frame.maxX, profile.size.width - profile.insets.right + 2,
+                    "\(profile.name): \(id.rawValue) overlaps right Dynamic Island/Notch (maxX=\(frame.maxX))")
+                XCTAssertGreaterThanOrEqual(frame.minY, 0, "\(profile.name): \(id.rawValue) clips top")
+                XCTAssertLessThanOrEqual(frame.maxY, profile.size.height, "\(profile.name): \(id.rawValue) clips bottom")
+            }
+
+            // Check pairwise overlap between FPS buttons
+            let ids = Array(frames.keys).sorted { $0.rawValue < $1.rawValue }
+            var overlaps: [String] = []
+            for i in 0..<ids.count {
+                for j in (i + 1)..<ids.count {
+                    let a = frames[ids[i]]!
+                    let b = frames[ids[j]]!
+                    let inter = a.intersection(b)
+                    if !inter.isNull && inter.width > 4 && inter.height > 4 {
+                        overlaps.append("\(ids[i].rawValue)<->\(ids[j].rawValue) (\(Int(inter.width))x\(Int(inter.height)))")
+                    }
+                }
+            }
+            reportLines.append("\(profile.name) safe=\(safe) overlaps=\(overlaps.isEmpty ? "NONE" : overlaps.joined(separator: ", "))")
+            XCTAssertTrue(overlaps.isEmpty, "\(profile.name) button overlaps detected: \(overlaps.joined(separator: ", "))")
+        }
+
+        print("SCUM_LAYOUT_AUDIT:\n" + reportLines.joined(separator: "\n"))
+    }
+
+    // MARK: - 5. Live Simulator Visual Screenshot Verification
+
+    func testRenderScumHudVisualScreenshots() async throws {
+        let outDir = URL(fileURLWithPath: "/tmp/scum-hud-screenshots", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        func renderScenario(
+            filename: String,
+            size: CGSize,
+            safeInsets: UIEdgeInsets,
+            configure: (ScumArkHudStore) -> Void
+        ) async throws {
+            let (bridge, _) = makeBridgeAndSink()
+            let store = ScumArkHudStore()
+            store.settings = ScumArkSettings()
+            store.configureForSession(gameTitle: "SCUM", inputBridge: bridge)
+            configure(store)
+
+            let sceneView = ZStack {
+                // Simulated SCUM forest daylight/dusk backdrop with crosshair so button contrast is easy to inspect
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.14, green: 0.22, blue: 0.17),
+                        Color(red: 0.23, green: 0.27, blue: 0.19),
+                        Color(red: 0.10, green: 0.12, blue: 0.11)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+
+                // Simulated SCUM HUD markers & center crosshair
+                VStack {
+                    Spacer()
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .light))
+                        .foregroundStyle(.white.opacity(0.65))
+                    Spacer()
+                }
+
+                // Simulated Dynamic Island indicator pill on the inset edge
+                if safeInsets.left > 0 {
+                    Capsule()
+                        .fill(Color.black)
+                        .frame(width: 28, height: 110)
+                        .position(x: 24, y: size.height / 2)
+                } else if safeInsets.right > 0 {
+                    Capsule()
+                        .fill(Color.black)
+                        .frame(width: 28, height: 110)
+                        .position(x: size.width - 24, y: size.height / 2)
+                }
+
+                // Simulated OpenNOW top-left overlay buttons (GameController + Slider)
+                HStack(spacing: 10) {
+                    Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
+                        .overlay(Image(systemName: "gamecontroller.fill").foregroundStyle(.white))
+                    Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
+                        .overlay(Image(systemName: "slider.horizontal.3").foregroundStyle(.white))
+                    Spacer()
+                }
+                .padding(.top, 10)
+                .padding(.leading, max(14, safeInsets.left + 10))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                // REAL ScumArkTouchHUDLayer
+                ScumArkTouchHUDLayer(store: store, streamControlsVisible: true)
+            }
+            .frame(width: size.width, height: size.height)
+            .clipped()
+
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+            let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+            let window = UIWindow(windowScene: scene)
+            let host = UIHostingController(rootView: sceneView)
+            host.additionalSafeAreaInsets = safeInsets
+            host.view.backgroundColor = .black
+
+            let wrapper = UIViewController()
+            wrapper.view.backgroundColor = .black
+            wrapper.addChild(host)
+            host.view.frame = CGRect(origin: .zero, size: size)
+            wrapper.view.addSubview(host.view)
+            host.didMove(toParent: wrapper)
+
+            window.rootViewController = wrapper
+            window.makeKeyAndVisible()
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 300_000_000)
+            host.view.layoutIfNeeded()
+
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 2.0
+            let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                host.view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+            }
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKeyAndVisible()
+
+            let pngData = try XCTUnwrap(image.pngData())
+            let fileURL = outDir.appendingPathComponent(filename)
+            try pngData.write(to: fileURL)
+
+            let attachment = XCTAttachment(image: image)
+            attachment.name = filename
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        let proSize = CGSize(width: 874, height: 402)
+        let leftIsland = UIEdgeInsets(top: 0, left: 62, bottom: 21, right: 0)
+        let rightIsland = UIEdgeInsets(top: 0, left: 0, bottom: 21, right: 62)
+
+        try await renderScenario(filename: "01-fps-landscape-left.png", size: proSize, safeInsets: leftIsland) { _ in }
+        try await renderScenario(filename: "02-fps-landscape-right.png", size: proSize, safeInsets: rightIsland) { _ in }
+        try await renderScenario(filename: "03-extra-drawer.png", size: proSize, safeInsets: leftIsland) { s in
+            s.showExtraDrawer = true
+        }
+        try await renderScenario(filename: "04-inventory-trackpad.png", size: proSize, safeInsets: leftIsland) { s in
+            s.isInventoryMouseMode = true
+        }
+        try await renderScenario(filename: "05-chat-direct-typing.png", size: proSize, safeInsets: leftIsland) { s in
+            s.showChatSheet = true
+        }
+        try await renderScenario(filename: "06-settings-gyro.png", size: proSize, safeInsets: leftIsland) { s in
+            s.settings.gyroMode = .adsOnly
+            s.showSettingsSheet = true
+        }
+        try await renderScenario(filename: "07-iphone-se-compact.png", size: CGSize(width: 667, height: 375), safeInsets: .zero) { _ in }
+    }
+}
+
+#endif
