@@ -417,6 +417,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
             .clipped()
 
             let host = UIHostingController(rootView: sceneView)
+            host.view.insetsLayoutMarginsFromSafeArea = false
             host.additionalSafeAreaInsets = safeInsets
             host.view.backgroundColor = .black
 

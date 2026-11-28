@@ -250,27 +250,27 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
 
     var defaultPosition: ScumNormalizedPoint {
         switch self {
-        // Left side (ARK / PUBG ergonomic layout, generous clearance from Dynamic Island & curved corners)
-        case .fireLeft:      return .init(x: 0.145, y: 0.34)
-        case .autoRun:       return .init(x: 0.075, y: 0.50)
-        case .freeLook:      return .init(x: 0.245, y: 0.44)
-        case .speedUp:       return .init(x: 0.075, y: 0.65)
+        // Left side (ARK / PUBG ergonomic layout, clear of Dynamic Island, top bar, & curved corners)
+        case .fireLeft:      return .init(x: 0.145, y: 0.36)
+        case .autoRun:       return .init(x: 0.075, y: 0.51)
+        case .freeLook:      return .init(x: 0.245, y: 0.48)
+        case .speedUp:       return .init(x: 0.075, y: 0.66)
         case .speedDown:     return .init(x: 0.075, y: 0.80)
-        case .leanLeft:      return .init(x: 0.245, y: 0.28)
-        case .leanRight:     return .init(x: 0.320, y: 0.28)
-        case .slowWalk:      return .init(x: 0.165, y: 0.50)
+        case .leanLeft:      return .init(x: 0.245, y: 0.34)
+        case .leanRight:     return .init(x: 0.320, y: 0.34)
+        case .slowWalk:      return .init(x: 0.165, y: 0.51)
 
-        // Right side (ARK Mobile curved thumb cluster)
-        case .fireRight:     return .init(x: 0.845, y: 0.67)
-        case .ads:           return .init(x: 0.920, y: 0.47)
-        case .interact:      return .init(x: 0.740, y: 0.55)
-        case .reload:        return .init(x: 0.765, y: 0.39)
-        case .combatMode:    return .init(x: 0.845, y: 0.32)
-        case .viewToggle:    return .init(x: 0.925, y: 0.31)
-        case .jump:          return .init(x: 0.915, y: 0.85)
-        case .crouch:        return .init(x: 0.770, y: 0.85)
-        case .prone:         return .init(x: 0.680, y: 0.85)
-        case .holsterCancel: return .init(x: 0.680, y: 0.69)
+        // Right side (ARK Mobile curved thumb cluster, clear of Hotbar slot 5 even on iPhone SE)
+        case .fireRight:     return .init(x: 0.855, y: 0.67)
+        case .ads:           return .init(x: 0.925, y: 0.48)
+        case .interact:      return .init(x: 0.755, y: 0.56)
+        case .reload:        return .init(x: 0.775, y: 0.40)
+        case .combatMode:    return .init(x: 0.855, y: 0.34)
+        case .viewToggle:    return .init(x: 0.930, y: 0.33)
+        case .jump:          return .init(x: 0.920, y: 0.85)
+        case .crouch:        return .init(x: 0.795, y: 0.85)
+        case .prone:         return .init(x: 0.705, y: 0.85)
+        case .holsterCancel: return .init(x: 0.705, y: 0.70)
         }
     }
 
@@ -1623,10 +1623,10 @@ struct ScumArkTouchHUDLayer: View {
                     ScumArkTouchSurfaceRepresentable(store: store, safeInsets: proxy.safeAreaInsets)
                         .ignoresSafeArea()
 
-                    // 2. Top Compact Utility Bar + Collapsible Extra Keys Drawer
+                    // 2. Top Compact Utility Bar + Collapsible Extra Keys Drawer (hugs top edge cleanly)
                     VStack(spacing: 6) {
                         topUtilityBar
-                            .padding(.top, max(8, proxy.safeAreaInsets.top + 2))
+                            .padding(.top, 10)
 
                         if store.showExtraDrawer && !store.isEditingLayout {
                             extraKeysDrawer
@@ -1647,12 +1647,15 @@ struct ScumArkTouchHUDLayer: View {
                         Spacer()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .ignoresSafeArea(.container, edges: .top)
 
-                    // 3. Inventory / Map Mode Ergonomic Left Thumb Dock
+                    // 3. Inventory / Map Mode Ergonomic Left Thumb Dock (strictly below top buttons & clear of Dynamic Island)
                     if store.isInventoryMouseMode && !store.isEditingLayout {
                         inventoryLeftDock
-                            .padding(.leading, max(12, proxy.safeAreaInsets.leading + 8))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                            .padding(.leading, max(12, proxy.safeAreaInsets.leading + 10))
+                            .padding(.top, 56)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .ignoresSafeArea(.container, edges: .top)
                     }
 
                     // 4. Layout Editing Bottom Control Bar
@@ -1778,11 +1781,12 @@ struct ScumArkTouchHUDLayer: View {
     }
 
     private var inventoryLeftDock: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Vuốt: Di chuột • Chạm 1 ngón: Trái\nChạm 2 ngón: Phải • Vuốt 2 ngón: Cuộn")
+        VStack(alignment: .leading, spacing: 7) {
+            Text("1 ngón: Di / Trái\n2 ngón: Phải / Cuộn")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.85))
-                .padding(.horizontal, 8)
+                .foregroundStyle(.white.opacity(0.9))
+                .multilineTextAlignment(.center)
+                .frame(width: 132)
                 .padding(.vertical, 5)
                 .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
 
@@ -1920,17 +1924,17 @@ struct ScumArkTouchHUDLayer: View {
 
     private func hudPill(title: String, icon: String, tint: Color, highlighted: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 10.5, weight: .bold))
                 if !title.isEmpty {
                     Text(title)
-                        .font(.system(size: 11, weight: .bold))
+                        .font(.system(size: 10.5, weight: .bold))
                 }
             }
             .foregroundStyle(highlighted ? .black : .white)
-            .padding(.horizontal, title.isEmpty ? 8 : 9)
-            .padding(.vertical, 6)
+            .padding(.horizontal, title.isEmpty ? 7 : 8)
+            .padding(.vertical, 5.5)
             .background(highlighted ? tint : tint.opacity(0.24), in: Capsule())
         }
         .buttonStyle(.plain)
