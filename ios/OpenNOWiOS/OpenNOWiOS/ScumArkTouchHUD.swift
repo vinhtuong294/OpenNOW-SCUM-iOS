@@ -685,6 +685,21 @@ final class ScumArkHudStore: ObservableObject {
         showToast(settings.directFingerLoot ? "👆 Chạm Kéo trực tiếp 1:1" : "🖱 Chế độ Rê Chuột (Trackpad)")
     }
 
+    func cycleDirectTouchScale() {
+        let current = settings.directTouchScale
+        if abs(current - 1.0) < 0.05 {
+            settings.directTouchScale = 1.50
+            showToast("🎯 Tỉ lệ chạm: 1.50x (Game 1080p / Stream 720p)")
+        } else if abs(current - 1.50) < 0.05 {
+            settings.directTouchScale = 1.25
+            showToast("🎯 Tỉ lệ chạm: 1.25x")
+        } else {
+            settings.directTouchScale = 1.00
+            showToast("🎯 Tỉ lệ chạm: 1.00x (Chuẩn 1:1)")
+        }
+        saveSettings()
+    }
+
     func toggleInventoryMouseMode(manual: Bool = true) {
         if overlayMode == .fps {
             overlayMode = .freeMouse
@@ -1275,12 +1290,18 @@ final class ScumArkTouchCanvasView: UIView {
     private var lastTrackpadTapPoint: CGPoint = .zero
     private var oneFingerDragTouchId: ObjectIdentifier?
 
-    // Direct 1:1 Finger Loot state
-    private var directCurrentPixel: (x: Int, y: Int) = (0, 0)
+    // Direct 1:1 Finger Loot state (with UE4 Slate 60fps fast-flick pickup & drop priming)
+    private let directTouchRing = UIView()
+    private var directAckedPixel: (x: Int, y: Int) = (0, 0)
+    private var directLatestTargetPixel: (x: Int, y: Int) = (0, 0)
     private var directDragTouchId: ObjectIdentifier?
     private var directDragActive = false
+    private var directDragPriming = false
     private var directRightClickTriggered = false
     private var directHoldRightClickWorkItem: DispatchWorkItem?
+    private var directDragCatchupWorkItem: DispatchWorkItem?
+    private var directDropReleaseWorkItem: DispatchWorkItem?
+    private var directPendingDropRelease = false
     private var lastDirectTapTime: TimeInterval = 0
     private var lastDirectTapScreenPoint: CGPoint = .zero
 
@@ -1381,20 +1402,47 @@ final class ScumArkTouchCanvasView: UIView {
     func simulateDrivingButtonDown(_ id: ScumDrivingButtonID) { handleDrivingButtonDown(id) }
     func simulateDrivingButtonUp(_ id: ScumDrivingButtonID) { handleDrivingButtonUp(id) }
 
-    /// Deterministic end-to-end simulation of a 1:1 direct finger touch drag-and-drop across the screen.
+    /// Deterministic end-to-end simulation of a 1:1 direct finger touch drag-and-drop across the screen,
+    /// including UE4 Slate's 8px drag-trigger nudge so fast single-frame flicks on tiny 1x1 items always grab.
     func simulateDirectFingerDrag(from start: CGPoint, through waypoints: [CGPoint] = [], to end: CGPoint) {
+        flushPendingDirectDragTransactions()
         let startStream = streamPixel(for: start)
+        let sx = Int(startStream.x.rounded())
+        let sy = Int(startStream.y.rounded())
         store.dispatcher.anchorAndTeleportCursor(to: startStream)
-        directCurrentPixel = (Int(startStream.x.rounded()), Int(startStream.y.rounded()))
+        directAckedPixel = (sx, sy)
+        directLatestTargetPixel = (sx, sy)
         store.dispatcher.pressMouse(1)
-        for pt in waypoints + [end] {
+
+        let allPoints = waypoints + [end]
+        if let firstPt = allPoints.first {
+            let firstTarget = streamPixel(for: firstPt)
+            let ftx = Int(firstTarget.x.rounded())
+            let fty = Int(firstTarget.y.rounded())
+            let rawDx = ftx - sx
+            let rawDy = fty - sy
+            let dist = hypot(Double(rawDx), Double(rawDy))
+            if dist > 10.0 {
+                // Emit UE4 Slate 8px drag-detection nudge inside the 1x1 item slot before sweeping across screen
+                let nx = Int((Double(rawDx) / dist * 8.0).rounded())
+                let ny = Int((Double(rawDy) / dist * 8.0).rounded())
+                if nx != 0 || ny != 0 {
+                    directAckedPixel.x += nx
+                    directAckedPixel.y += ny
+                    store.dispatcher.sendRawMouseDelta(dx: nx, dy: ny)
+                }
+            }
+        }
+
+        for pt in allPoints {
             let target = streamPixel(for: pt)
             let tx = Int(target.x.rounded())
             let ty = Int(target.y.rounded())
-            let dx = tx - directCurrentPixel.x
-            let dy = ty - directCurrentPixel.y
+            let dx = tx - directAckedPixel.x
+            let dy = ty - directAckedPixel.y
             if dx != 0 || dy != 0 {
-                directCurrentPixel = (tx, ty)
+                directAckedPixel = (tx, ty)
+                directLatestTargetPixel = (tx, ty)
                 store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
             }
         }
@@ -1403,12 +1451,14 @@ final class ScumArkTouchCanvasView: UIView {
 
     /// Deterministic simulation of direct finger single-tap and rapid double-tap (zero corner bounce on 2nd tap).
     func simulateDirectFingerTap(at point: CGPoint, now: TimeInterval) {
+        flushPendingDirectDragTransactions()
         let isRepeat = (now - lastDirectTapTime) < 0.38
             && hypot(point.x - lastDirectTapScreenPoint.x, point.y - lastDirectTapScreenPoint.y) < 28
         if !isRepeat {
             let px = streamPixel(for: point)
             store.dispatcher.anchorAndTeleportCursor(to: px)
-            directCurrentPixel = (Int(px.x.rounded()), Int(px.y.rounded()))
+            directAckedPixel = (Int(px.x.rounded()), Int(px.y.rounded()))
+            directLatestTargetPixel = directAckedPixel
             lastDirectTapTime = now
             lastDirectTapScreenPoint = point
             store.dispatcher.tapMouse(1)
@@ -1502,6 +1552,15 @@ final class ScumArkTouchCanvasView: UIView {
         stickLockPill.layer.borderColor = UIColor.systemGreen.withAlphaComponent(0.8).cgColor
         stickLockPill.isHidden = true
         addSubview(stickLockPill)
+
+        directTouchRing.isUserInteractionEnabled = false
+        directTouchRing.frame = CGRect(x: 0, y: 0, width: 34, height: 34)
+        directTouchRing.layer.cornerRadius = 17
+        directTouchRing.layer.borderWidth = 1.5
+        directTouchRing.layer.borderColor = UIColor.cyan.withAlphaComponent(0.75).cgColor
+        directTouchRing.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+        directTouchRing.isHidden = true
+        addSubview(directTouchRing)
     }
 
     private func setupButtons() {
@@ -1923,15 +1982,42 @@ final class ScumArkTouchCanvasView: UIView {
         }
     }
 
+    private func flushPendingDirectDragTransactions() {
+        directDragCatchupWorkItem?.cancel()
+        directDragCatchupWorkItem = nil
+        directDropReleaseWorkItem?.cancel()
+        directDropReleaseWorkItem = nil
+        if directDragPriming {
+            directDragPriming = false
+            let remX = directLatestTargetPixel.x - directAckedPixel.x
+            let remY = directLatestTargetPixel.y - directAckedPixel.y
+            if remX != 0 || remY != 0 {
+                directAckedPixel = directLatestTargetPixel
+                store.dispatcher.sendRawMouseDelta(dx: remX, dy: remY)
+            }
+        }
+        if directPendingDropRelease {
+            directPendingDropRelease = false
+            store.dispatcher.releaseMouse(1)
+        }
+    }
+
     private func cancelAllActiveTouches(deferPublishedReset: Bool = false) {
         tabRadialWorkItem?.cancel()
         tabRadialWorkItem = nil
         tabRadialHeld = false
         directHoldRightClickWorkItem?.cancel()
         directHoldRightClickWorkItem = nil
+        directDragCatchupWorkItem?.cancel()
+        directDragCatchupWorkItem = nil
+        directDropReleaseWorkItem?.cancel()
+        directDropReleaseWorkItem = nil
+        directDragPriming = false
+        directPendingDropRelease = false
         directDragTouchId = nil
         directDragActive = false
         directRightClickTriggered = false
+        directTouchRing.isHidden = true
         lastDirectTapTime = 0
         oneFingerDragTouchId = nil
         lastTrackpadTapTime = 0
@@ -2196,7 +2282,22 @@ final class ScumArkTouchCanvasView: UIView {
 
     // MARK: - Direct 1:1 Finger Touch Drag-and-Drop Handlers (SCUM Inventory / Health / Chest)
 
+    private func updateDirectTouchRing(at point: CGPoint, grabbing: Bool) {
+        directTouchRing.isHidden = false
+        directTouchRing.center = point
+        if grabbing {
+            directTouchRing.layer.borderColor = UIColor.systemGreen.withAlphaComponent(0.92).cgColor
+            directTouchRing.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.22)
+            directTouchRing.transform = CGAffineTransform(scaleX: 1.15, y: 1.15)
+        } else {
+            directTouchRing.layer.borderColor = UIColor.cyan.withAlphaComponent(0.75).cgColor
+            directTouchRing.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+            directTouchRing.transform = .identity
+        }
+    }
+
     private func handleDirectFingerTouchesBegan(_ touches: Set<UITouch>, now: TimeInterval) {
+        flushPendingDirectDragTransactions()
         for touch in touches {
             trackpadTouches.append(touch)
         }
@@ -2204,8 +2305,10 @@ final class ScumArkTouchCanvasView: UIView {
         if trackpadTouches.count >= 2 {
             directHoldRightClickWorkItem?.cancel()
             directHoldRightClickWorkItem = nil
+            directTouchRing.isHidden = true
             if directDragActive {
                 directDragActive = false
+                directDragPriming = false
                 directDragTouchId = nil
                 store.dispatcher.releaseMouse(1)
             }
@@ -2214,7 +2317,10 @@ final class ScumArkTouchCanvasView: UIView {
             let mid = CGPoint(x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2)
             let midStream = streamPixel(for: mid)
             store.dispatcher.anchorAndTeleportCursor(to: midStream)
-            directCurrentPixel = (Int(midStream.x.rounded()), Int(midStream.y.rounded()))
+            let mx = Int(midStream.x.rounded())
+            let my = Int(midStream.y.rounded())
+            directAckedPixel = (mx, my)
+            directLatestTargetPixel = (mx, my)
             lastTwoFingerMidY = mid.y
             twoFingerMoved = false
             twoFingerStartTime = now
@@ -2231,9 +2337,13 @@ final class ScumArkTouchCanvasView: UIView {
 
         if !isRepeatTap {
             store.dispatcher.anchorAndTeleportCursor(to: streamPt)
-            directCurrentPixel = (Int(streamPt.x.rounded()), Int(streamPt.y.rounded()))
+            let sx = Int(streamPt.x.rounded())
+            let sy = Int(streamPt.y.rounded())
+            directAckedPixel = (sx, sy)
+            directLatestTargetPixel = (sx, sy)
         }
 
+        updateDirectTouchRing(at: pt, grabbing: store.dragLockActive)
         directRightClickTriggered = false
         roles[tid] = .directTouch(
             startScreen: pt,
@@ -2249,6 +2359,7 @@ final class ScumArkTouchCanvasView: UIView {
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.trackpadTouches.count == 1 else { return }
                 self.directRightClickTriggered = true
+                self.directTouchRing.isHidden = true
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 self.store.dispatcher.tapMouse(3)
             }
@@ -2291,28 +2402,68 @@ final class ScumArkTouchCanvasView: UIView {
             directHoldRightClickWorkItem = nil
             if directRightClickTriggered { continue }
 
+            let targetStream = streamPixel(for: pt)
+            let targetX = Int(targetStream.x.rounded())
+            let targetY = Int(targetStream.y.rounded())
+            directLatestTargetPixel = (targetX, targetY)
+
             if !wasMoved {
                 if isRepeatTap {
                     store.dispatcher.anchorAndTeleportCursor(to: startStream)
-                    directCurrentPixel = (Int(startStream.x.rounded()), Int(startStream.y.rounded()))
+                    let sx = Int(startStream.x.rounded())
+                    let sy = Int(startStream.y.rounded())
+                    directAckedPixel = (sx, sy)
                 }
                 if !directDragActive && !store.dragLockActive && !store.lockpickHoldingF {
                     directDragActive = true
                     directDragTouchId = tid
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     store.dispatcher.pressMouse(1)
+                }
+
+                // UE4 Slate Fast-Flick Safeguard:
+                // Send a small 8px drag-initiation nudge inside the 1x1 item slot first, then sweep
+                // the remaining distance 18ms later (1 game frame at 60fps) so UE4 NativeOnDragDetected
+                // always locks onto small items (bullets, bobby pins, rags) even on lightning-fast swipes.
+                let rawDx = targetX - directAckedPixel.x
+                let rawDy = targetY - directAckedPixel.y
+                let pixelJump = hypot(Double(rawDx), Double(rawDy))
+                if pixelJump > 10.0 && directDragActive {
+                    let nx = Int((Double(rawDx) / pixelJump * 8.0).rounded())
+                    let ny = Int((Double(rawDy) / pixelJump * 8.0).rounded())
+                    if nx != 0 || ny != 0 {
+                        directAckedPixel.x += nx
+                        directAckedPixel.y += ny
+                        store.dispatcher.sendRawMouseDelta(dx: nx, dy: ny)
+                    }
+                    directDragPriming = true
+                    directDragCatchupWorkItem?.cancel()
+                    let catchup = DispatchWorkItem { [weak self] in
+                        guard let self, self.directDragPriming else { return }
+                        self.directDragPriming = false
+                        let remX = self.directLatestTargetPixel.x - self.directAckedPixel.x
+                        let remY = self.directLatestTargetPixel.y - self.directAckedPixel.y
+                        if remX != 0 || remY != 0 {
+                            self.directAckedPixel = self.directLatestTargetPixel
+                            self.store.dispatcher.sendRawMouseDelta(dx: remX, dy: remY)
+                        }
+                    }
+                    directDragCatchupWorkItem = catchup
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.018, execute: catchup)
+                } else if rawDx != 0 || rawDy != 0 {
+                    directAckedPixel = (targetX, targetY)
+                    store.dispatcher.sendRawMouseDelta(dx: rawDx, dy: rawDy)
+                }
+            } else if !directDragPriming {
+                let dx = targetX - directAckedPixel.x
+                let dy = targetY - directAckedPixel.y
+                if dx != 0 || dy != 0 {
+                    directAckedPixel = (targetX, targetY)
+                    store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
                 }
             }
 
-            let targetStream = streamPixel(for: pt)
-            let targetX = Int(targetStream.x.rounded())
-            let targetY = Int(targetStream.y.rounded())
-            let dx = targetX - directCurrentPixel.x
-            let dy = targetY - directCurrentPixel.y
-            if dx != 0 || dy != 0 {
-                directCurrentPixel = (targetX, targetY)
-                store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
-            }
-
+            updateDirectTouchRing(at: pt, grabbing: directDragActive || store.dragLockActive)
             roles[tid] = .directTouch(
                 startScreen: startScreen,
                 startStream: startStream,
@@ -2332,22 +2483,54 @@ final class ScumArkTouchCanvasView: UIView {
             let tid = ObjectIdentifier(touch)
             let role = roles.removeValue(forKey: tid)
             trackpadTouches.removeAll { $0 === touch }
+            if trackpadTouches.isEmpty {
+                directTouchRing.isHidden = true
+            }
 
             if tid == directDragTouchId && directDragActive {
-                if !cancelled {
-                    let endStream = streamPixel(for: touch.location(in: self))
-                    let tx = Int(endStream.x.rounded())
-                    let ty = Int(endStream.y.rounded())
-                    let dx = tx - directCurrentPixel.x
-                    let dy = ty - directCurrentPixel.y
-                    if dx != 0 || dy != 0 {
-                        directCurrentPixel = (tx, ty)
-                        store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
-                    }
-                }
                 directDragActive = false
                 directDragTouchId = nil
-                store.dispatcher.releaseMouse(1)
+                if cancelled {
+                    directDragCatchupWorkItem?.cancel()
+                    directDragCatchupWorkItem = nil
+                    directDragPriming = false
+                    store.dispatcher.releaseMouse(1)
+                    continue
+                }
+
+                let endStream = streamPixel(for: touch.location(in: self))
+                let tx = Int(endStream.x.rounded())
+                let ty = Int(endStream.y.rounded())
+                directLatestTargetPixel = (tx, ty)
+
+                if directDragPriming {
+                    // Finger flicked & lifted within < 18ms! Let the +18ms catchup arrive at destination,
+                    // then settle 20ms so UE4's Backpack/Chest grid highlights green before releasing LMB.
+                    directPendingDropRelease = true
+                    let dropWork = DispatchWorkItem { [weak self] in
+                        guard let self, self.directPendingDropRelease else { return }
+                        self.directPendingDropRelease = false
+                        self.store.dispatcher.releaseMouse(1)
+                    }
+                    directDropReleaseWorkItem = dropWork
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.038, execute: dropWork)
+                } else {
+                    let dx = tx - directAckedPixel.x
+                    let dy = ty - directAckedPixel.y
+                    if dx != 0 || dy != 0 {
+                        directAckedPixel = (tx, ty)
+                        store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
+                    }
+                    // 20ms 1-frame settle at destination slot before LMB Up so UE4 registers OnDragOver -> OnDrop
+                    directPendingDropRelease = true
+                    let dropWork = DispatchWorkItem { [weak self] in
+                        guard let self, self.directPendingDropRelease else { return }
+                        self.directPendingDropRelease = false
+                        self.store.dispatcher.releaseMouse(1)
+                    }
+                    directDropReleaseWorkItem = dropWork
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.020, execute: dropWork)
+                }
                 continue
             }
 
@@ -2506,7 +2689,7 @@ struct ScumArkTouchHUDLayer: View {
 
                     // 2. Compact Ghost Top Utility Bar + Combat-Safe VPN Banner + Collapsible Extra Keys Drawer
                     VStack(spacing: 6) {
-                        topUtilityBar
+                        topUtilityBar(compact: proxy.size.width < 760)
                             .offset(x: topOffsetX)
                             .padding(.top, topRowY)
 
@@ -2612,8 +2795,8 @@ struct ScumArkTouchHUDLayer: View {
         }
     }
 
-    private var topUtilityBar: some View {
-        HStack(spacing: 3.5) {
+    private func topUtilityBar(compact: Bool) -> some View {
+        HStack(spacing: compact ? 3 : 3.5) {
             switch store.overlayMode {
             case .inventory:
                 hudPill(title: "Đóng Tab", icon: "xmark", tint: .red, emphasized: true) {
@@ -2669,20 +2852,20 @@ struct ScumArkTouchHUDLayer: View {
                     store.triggerHealthOverlay()
                 }
                 hudPill(
-                    title: store.isDrivingMode ? "Đang lái" : "Xe",
+                    title: store.isDrivingMode ? (compact ? "Lái" : "Đang lái") : "Xe",
                     icon: "car.fill",
                     tint: .mint,
                     highlighted: store.isDrivingMode
                 ) {
                     store.toggleDrivingMode()
                 }
-                hudPill(title: "Map", icon: "map", tint: .white) {
+                hudPill(title: compact ? "" : "Map", icon: "map", tint: .white) {
                     store.triggerMapToggle()
                 }
-                hudPill(title: "Chuột", icon: "cursorarrow", tint: .white) {
+                hudPill(title: compact ? "" : "Chuột", icon: "cursorarrow", tint: .white) {
                     store.toggleInventoryMouseMode(manual: true)
                 }
-                hudPill(title: "Chat", icon: "keyboard", tint: .white) {
+                hudPill(title: compact ? "" : "Chat", icon: "keyboard", tint: .white) {
                     store.showExtraDrawer = false
                     store.releaseAllInputs()
                     store.showChatSheet = true
@@ -2869,12 +3052,29 @@ struct ScumArkTouchHUDLayer: View {
                     .buttonStyle(.plain)
                 }
 
+                Button {
+                    store.cycleDirectTouchScale()
+                } label: {
+                    Text(String(format: "Tỉ lệ %.2gx", store.settings.directTouchScale))
+                        .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .frame(width: 68, height: 23)
+                        .background(
+                            abs(store.settings.directTouchScale - 1.0) > 0.05
+                                ? Color.cyan.opacity(0.42)
+                                : Color.black.opacity(0.40),
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+
                 Text("Chạm+kéo: Đồ\nGiữ 0.4s: Phải")
                     .font(.system(size: 7.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.74))
                     .multilineTextAlignment(.center)
                     .frame(width: 68)
-                    .padding(.vertical, 2.5)
+                    .padding(.vertical, 2)
                     .background(Color.black.opacity(0.36), in: RoundedRectangle(cornerRadius: 6))
                     .allowsHitTesting(false)
             }
@@ -2884,8 +3084,10 @@ struct ScumArkTouchHUDLayer: View {
                 Button {
                     store.toggleDirectFingerLoot()
                 } label: {
-                    Text("🖱 Rê Chuột • Đổi 👆 Kéo 1:1")
+                    Text("🖱 Rê • Đổi 👆 Kéo 1:1")
                         .font(.system(size: 9.5, weight: .bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
                         .foregroundStyle(.white)
                         .frame(width: 129, height: 26)
                         .background(Color.blue.opacity(0.38), in: RoundedRectangle(cornerRadius: 8))
@@ -3382,7 +3584,7 @@ private struct ScumHudSettingsOverlay: View {
 
                         Toggle("👆 Chạm & Kéo thả đồ trực tiếp bằng tay (1:1)", isOn: $store.settings.directFingerLoot)
                         if store.settings.directFingerLoot {
-                            sliderRow("Chuẩn tỉ lệ chạm trực tiếp (1:1)", value: $store.settings.directTouchScale, range: 0.75...1.30, format: "%.2fx")
+                            sliderRow("Chuẩn tỉ lệ chạm trực tiếp (1:1 / 1.5x)", value: $store.settings.directTouchScale, range: 0.75...1.75, format: "%.2fx")
                         }
                         sliderRow("Tốc độ chuột Rê (Trackpad lên tới 5x)", value: $store.settings.mouseSensitivity, range: 0.5...5.0, format: "%.2fx")
                         sliderRow("Tốc độ xoay camera FPS (lên tới 5x)", value: $store.settings.fpsSensitivity, range: 0.5...5.0, format: "%.2fx")

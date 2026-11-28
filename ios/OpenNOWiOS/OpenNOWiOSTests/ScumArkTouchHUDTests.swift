@@ -532,6 +532,280 @@ final class ScumArkTouchHUDTests: XCTestCase {
         }
     }
 
+    // MARK: - 4C. Autonomous Full SCUM Survival Gameplay Playtest (UE4 Slate + 1080p-over-720p + Fast Flick)
+
+    func testAutonomousFullScumSurvivalGameplaySessionPlaytest() async throws {
+        // Stateful Unreal Engine 4 (SCUM) server simulator that consumes real wire packets
+        // and enforces strict Win32 SM_CXDOUBLECLK (4px) and UE4 Slate NativeOnDragDetected rules.
+        final class ScumVirtualUE4Server {
+            struct GridItem {
+                let id: String
+                var rect: CGRect
+                var isThreeByOne: Bool = false
+                var rotatedVertical: Bool = false
+            }
+
+            let desktopSize = CGSize(width: 1920, height: 1080)
+            var cursor = CGPoint(x: 960, y: 540)
+            var heldKeys: Set<UInt16> = []
+            var lmbDown = false
+            var rmbDown = false
+            var mouseDownOrigin: CGPoint = .zero
+            var pressedItemId: String?
+            var activeDraggedItem: GridItem?
+            var lastClickPoint: CGPoint = CGPoint(x: -999, y: -999)
+            var clickStreak = 0
+
+            var vicinityItems: [String: GridItem] = [
+                // Tiny 38x38px 1x1 Bobby Pin in VICINITY (catches fast-swipe hover-skip bugs!)
+                "bobby_pin": GridItem(id: "bobby_pin", rect: CGRect(x: 260, y: 300, width: 38, height: 38)),
+                // 3x1 Horizontal AK-47 Rifle that MUST be rotated 90° (Ctrl+Wheel) to fit narrow 1x3 Backpack slot
+                "ak47": GridItem(id: "ak47", rect: CGRect(x: 240, y: 420, width: 126, height: 42), isThreeByOne: true),
+                // 1x1 Painkillers for Double-Tap Fast-Loot test
+                "painkillers": GridItem(id: "painkillers", rect: CGRect(x: 260, y: 520, width: 40, height: 40))
+            ]
+            let backpackSlotForPin = CGRect(x: 920, y: 320, width: 80, height: 80)
+            let narrowVerticalRifleSlot = CGRect(x: 1060, y: 360, width: 56, height: 150)
+            let bleedingWoundRect = CGRect(x: 520, y: 380, width: 52, height: 52)
+
+            var lootedIntoBackpack: Set<String> = []
+            var medicalPanelOpen = false
+            var woundContextMenuOpened = false
+            var screwdriverAngle: Double = 0
+            var lockOpened = false
+            var carDistanceDriven: Int = 0
+
+            func consume(_ data: Data) {
+                var bytes = [UInt8](data)
+                if bytes.first == 0x22 { bytes.removeFirst() }
+                guard bytes.count >= 4 else { return }
+                let type = (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[$1]) << ($1 * 8) }
+
+                switch type {
+                case 3, 4: // KeyDown / KeyUp
+                    guard bytes.count == 18 else { return }
+                    let vk = UInt16(bytes[4]) << 8 | UInt16(bytes[5])
+                    if type == 3 {
+                        heldKeys.insert(vk)
+                        // Shift (0xA0) + Q (0x51) -> Medical screen
+                        if heldKeys.contains(0xa0) && vk == 0x51 {
+                            medicalPanelOpen = true
+                        }
+                        if heldKeys.contains(0x57) { // W gas
+                            carDistanceDriven += 10
+                        }
+                    } else {
+                        heldKeys.remove(vk)
+                    }
+
+                case 7: // MouseRelative
+                    guard bytes.count == 22 else { return }
+                    let dx = CGFloat(Int16(bitPattern: UInt16(bytes[4]) << 8 | UInt16(bytes[5])))
+                    let dy = CGFloat(Int16(bitPattern: UInt16(bytes[6]) << 8 | UInt16(bytes[7])))
+                    cursor.x = min(max(cursor.x + dx, 0), desktopSize.width)
+                    cursor.y = min(max(cursor.y + dy, 0), desktopSize.height)
+
+                    if heldKeys.contains(0x46) { // Holding F during lockpicking
+                        screwdriverAngle += Double(dx) * 0.25
+                        if screwdriverAngle >= 20 { lockOpened = true }
+                    }
+
+                    // Strict UE4 Slate Drag Detection:
+                    // Must cross 5px from mouseDownOrigin BEFORE jumping completely outside the item's hit box!
+                    if lmbDown, activeDraggedItem == nil, let pid = pressedItemId, let item = vicinityItems[pid] {
+                        let dist = hypot(cursor.x - mouseDownOrigin.x, cursor.y - mouseDownOrigin.y)
+                        if dist >= 5.0 {
+                            if item.rect.insetBy(dx: -6, dy: -6).contains(cursor) {
+                                activeDraggedItem = item
+                            } else {
+                                // Fast-flick bug: jumped straight off the tiny 1x1 slot without priming drag!
+                                pressedItemId = nil
+                            }
+                        }
+                    }
+
+                case 8: // MouseButtonDown
+                    guard bytes.count >= 5 else { return }
+                    let btn = bytes[4]
+                    if btn == 1 {
+                        lmbDown = true
+                        mouseDownOrigin = cursor
+                        pressedItemId = vicinityItems.values.first(where: { $0.rect.contains(cursor) })?.id
+                    } else if btn == 3 {
+                        rmbDown = true
+                        if medicalPanelOpen && bleedingWoundRect.contains(cursor) {
+                            woundContextMenuOpened = true
+                        }
+                    }
+
+                case 9: // MouseButtonUp
+                    guard bytes.count >= 5 else { return }
+                    let btn = bytes[4]
+                    if btn == 1 {
+                        lmbDown = false
+                        if let dragged = activeDraggedItem {
+                            if dragged.id == "bobby_pin" && backpackSlotForPin.contains(cursor) {
+                                vicinityItems.removeValue(forKey: dragged.id)
+                                lootedIntoBackpack.insert(dragged.id)
+                            } else if dragged.id == "ak47" && narrowVerticalRifleSlot.contains(cursor) && dragged.rotatedVertical {
+                                vicinityItems.removeValue(forKey: dragged.id)
+                                lootedIntoBackpack.insert(dragged.id)
+                            }
+                        } else if hypot(cursor.x - mouseDownOrigin.x, cursor.y - mouseDownOrigin.y) <= 4.0 {
+                            // Click / Double-Click check (Win32 SM_CXDOUBLECLK = 4px)
+                            if hypot(cursor.x - lastClickPoint.x, cursor.y - lastClickPoint.y) <= 4.0 {
+                                clickStreak += 1
+                            } else {
+                                clickStreak = 1
+                            }
+                            lastClickPoint = cursor
+                            if clickStreak >= 2,
+                               let item = vicinityItems.values.first(where: { $0.rect.contains(cursor) }) {
+                                vicinityItems.removeValue(forKey: item.id)
+                                lootedIntoBackpack.insert(item.id)
+                                clickStreak = 0
+                            }
+                        }
+                        pressedItemId = nil
+                        activeDraggedItem = nil
+                    } else if btn == 3 {
+                        rmbDown = false
+                    }
+
+                case 10: // MouseWheel
+                    guard bytes.count == 22 else { return }
+                    let wheel = Int16(bitPattern: UInt16(bytes[6]) << 8 | UInt16(bytes[7]))
+                    if wheel != 0, activeDraggedItem != nil, heldKeys.contains(0xa2) { // Ctrl + Wheel rotates item 90°!
+                        activeDraggedItem?.rotatedVertical.toggle()
+                    }
+
+                default:
+                    break
+                }
+            }
+        }
+
+        let server = ScumVirtualUE4Server()
+        let (bridge, sink) = makeBridgeAndSink()
+        let store = ScumArkHudStore()
+        store.settings = ScumArkSettings()
+        store.configureForSession(gameTitle: "SCUM", inputBridge: bridge)
+
+        // Simulate real iPhone 12 Pro (844x390) displaying a 16:9 1280x720 WebRTC stream (693.3x390 pillarboxed,
+        // matching the user's real live iPhone log!) while SCUM on Steam renders at 1920x1080 (1.5x desktop ratio)!
+        let canvas = ScumArkTouchCanvasView(store: store)
+        canvas.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        canvas.geometryProvider = {
+            NativeStreamTouchGeometry(
+                streamSize: CGSize(width: 1280, height: 720),
+                stretchToFill: false // Pillarboxed 693.3x390 inside 844x390!
+            )
+        }
+        canvas.layoutIfNeeded()
+
+        // Helper converting 1920x1080 SCUM game coordinates -> physical finger touch point on 844x390 iPhone 12 Pro
+        let videoWidth: CGFloat = 390.0 * (1280.0 / 720.0) // 693.333pt
+        let pillarboxX: CGFloat = (844.0 - videoWidth) / 2.0 // 75.333pt
+        func fingerPoint(forDesktop pt: CGPoint) -> CGPoint {
+            CGPoint(
+                x: pillarboxX + (pt.x / 1920.0) * videoWidth,
+                y: (pt.y / 1080.0) * 390.0
+            )
+        }
+
+        // User taps 1-tap scale button once: 1.0x -> 1.50x (1080p game over 720p stream!)
+        store.cycleDirectTouchScale()
+        XCTAssertEqual(store.settings.directTouchScale, 1.50, accuracy: 0.001)
+        store.overlayMode = .inventory
+        canvas.syncFromStore()
+
+        // MISSION 1: Lightning-fast 1-step finger flick of tiny 38x38px Bobby Pin -> Backpack!
+        // Without the 8px UE4 drag-priming nudge, jumping straight from (279,319) to (960,360) fails UE4 pickup!
+        sink.reset()
+        canvas.simulateDirectFingerDrag(
+            from: fingerPoint(forDesktop: CGPoint(x: 279, y: 319)),
+            through: [], // ZERO intermediate waypoints — single brutal flick!
+            to: fingerPoint(forDesktop: CGPoint(x: 960, y: 360))
+        )
+        for p in sink.packets { server.consume(p.data) }
+        XCTAssertTrue(
+            server.lootedIntoBackpack.contains("bobby_pin"),
+            "Fast 1-frame finger flick must reliably pick up tiny 1x1 Bobby Pin and drop into Backpack"
+        )
+
+        // MISSION 2: Drag horizontal 3x1 AK-47, tap Rotate 90° (Ctrl+Wheel) mid-drag, drop into vertical 1x3 slot!
+        sink.reset()
+        let akStart = fingerPoint(forDesktop: CGPoint(x: 300, y: 440))
+        let akSlot = fingerPoint(forDesktop: CGPoint(x: 1088, y: 430))
+        let startPx = canvas.streamPixel(for: akStart)
+        store.dispatcher.anchorAndTeleportCursor(to: startPx)
+        store.dispatcher.pressMouse(1)
+        store.dispatcher.sendRawMouseDelta(dx: 8, dy: 0) // UE4 drag detect
+        store.dispatcher.rotateItemInInventory()         // Left thumb taps ↻ Xoay 90° while right finger holds AK-47!
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let endPx = canvas.streamPixel(for: akSlot)
+        store.dispatcher.sendRawMouseDelta(
+            dx: Int(endPx.x.rounded()) - (Int(startPx.x.rounded()) + 8),
+            dy: Int(endPx.y.rounded()) - Int(startPx.y.rounded())
+        )
+        store.dispatcher.releaseMouse(1)
+        for p in sink.packets { server.consume(p.data) }
+        XCTAssertTrue(
+            server.lootedIntoBackpack.contains("ak47"),
+            "Mid-drag 90° rotation (Ctrl+Wheel) must rotate 3x1 AK-47 into vertical 1x3 Backpack slot"
+        )
+
+        // MISSION 3: Direct Double-Tap on Painkillers -> Instant Fast-Loot within 4px SM_CXDOUBLECLK!
+        sink.reset()
+        let painPt = fingerPoint(forDesktop: CGPoint(x: 280, y: 540))
+        canvas.simulateDirectFingerTap(at: painPt, now: 200.0)
+        canvas.simulateDirectFingerTap(at: CGPoint(x: painPt.x + 2, y: painPt.y + 1), now: 200.15)
+        try await Task.sleep(nanoseconds: 220_000_000)
+        for p in sink.packets { server.consume(p.data) }
+        XCTAssertTrue(
+            server.lootedIntoBackpack.contains("painkillers"),
+            "Double-tap on item must stay inside Win32 4px SM_CXDOUBLECLK box and fast-loot Painkillers"
+        )
+
+        // MISSION 4: Open Medical (Shift+Q) & Right-Click Bleeding Wound to Patch/Treat!
+        sink.reset()
+        store.triggerHealthOverlay(ignoreDebounce: true)
+        try await Task.sleep(nanoseconds: 130_000_000)
+        let woundPt = fingerPoint(forDesktop: CGPoint(x: 546, y: 406))
+        store.dispatcher.anchorAndTeleportCursor(to: canvas.streamPixel(for: woundPt))
+        store.dispatcher.tapMouse(3) // 0.42s hold / 2-finger tap / Phải-Sửa button
+        try await Task.sleep(nanoseconds: 90_000_000)
+        for p in sink.packets { server.consume(p.data) }
+        XCTAssertTrue(server.medicalPanelOpen, "Máu button must open SCUM Medical tab via Shift+Q")
+        XCTAssertTrue(server.woundContextMenuOpened, "Right-click on bleeding wound must open SCUM Patch/Treat menu")
+
+        // MISSION 5: SCUM Lockpicking (Hold F with left thumb + turn screwdriver with right hand)
+        sink.reset()
+        store.setLockpickHold(true)
+        store.dispatcher.sendRawMouseDelta(dx: 95, dy: 0)
+        store.setLockpickHold(false)
+        for p in sink.packets { server.consume(p.data) }
+        XCTAssertTrue(server.lockOpened, "Holding 🔓 Giữ F while turning screwdriver must unlock SCUM lock")
+
+        // MISSION 6: Drive getaway vehicle & exit cleanly into FPS mode with ZERO stuck keys!
+        sink.reset()
+        store.toggleDrivingMode()
+        canvas.syncFromStore()
+        canvas.simulateDrivingButtonDown(.gas)
+        canvas.simulateDrivingButtonDown(.steerRight)
+        canvas.simulateDrivingButtonUp(.steerRight)
+        canvas.simulateDrivingButtonUp(.gas)
+        canvas.simulateDrivingButtonDown(.exitVehicle)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        store.releaseAllInputs()
+        for p in sink.packets { server.consume(p.data) }
+        XCTAssertGreaterThan(server.carDistanceDriven, 0)
+        XCTAssertFalse(store.isDrivingMode)
+        XCTAssertTrue(server.heldKeys.isEmpty, "Zero keys may remain held on SCUM server after session")
+        XCTAssertFalse(server.lmbDown, "LMB must not remain held")
+        XCTAssertFalse(server.rmbDown, "RMB must not remain held")
+    }
+
     // MARK: - 5. Live Simulator Visual Screenshot Verification
 
     func testRenderScumHudVisualScreenshots() async throws {
