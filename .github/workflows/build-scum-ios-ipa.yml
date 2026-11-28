@@ -3,6 +3,10 @@ name: Build OpenNOW SCUM iOS IPA
 on:
   push:
     branches: [ main ]
+    paths:
+      - 'ios/OpenNOWiOS/OpenNOWiOS/**'
+      - 'ios/OpenNOWiOS/OpenNOWiOS.xcodeproj/**'
+      - '.github/workflows/build-scum-ios-ipa.yml'
   workflow_dispatch:
 
 jobs:

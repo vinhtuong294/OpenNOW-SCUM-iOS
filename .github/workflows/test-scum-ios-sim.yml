@@ -8,19 +8,18 @@ on:
 jobs:
   simulator-test:
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Select newest Xcode and find iOS Simulator
+      - name: Select newest Xcode and boot iOS Simulator
         id: sim
         run: |
           NEWEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
           echo "Selecting: $NEWEST_XCODE"
           sudo xcode-select -s "$NEWEST_XCODE/Contents/Developer"
           xcodebuild -version
-          xcrun simctl list devices available iPhone
           UDID=$(xcrun simctl list devices available iPhone -j | python3 -c "
           import sys, json
           data = json.load(sys.stdin)['devices']
@@ -30,31 +29,45 @@ jobs:
               for d in devs:
                   if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
                       candidates.append((rt, d['name'], d['udid']))
-          # Prefer latest iOS runtime and Pro iPhone
           candidates.sort(key=lambda x: (x[0], 'Pro' in x[1], x[1]))
           print(candidates[-1][2])
           ")
           echo "Selected simulator UDID: $UDID"
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
 
       - name: Prepare vendored native libraries
         run: |
           python3 ios/OpenNOWiOS/BuildScripts/prepare-native-libraries.py
 
-      - name: Run ScumArkTouchHUDTests on iOS Simulator
+      - name: Build for Testing (iOS Simulator)
         run: |
-          rm -rf /tmp/scum-hud-screenshots TestResults.xcresult
-          set -o pipefail
-          xcodebuild test \
+          xcodebuild build-for-testing \
             -project ios/OpenNOWiOS/OpenNOWiOS.xcodeproj \
             -scheme OpenNOWiOS \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
-            -only-testing:OpenNOWiOSTests/ScumArkTouchHUDTests \
-            -resultBundlePath TestResults.xcresult \
+            -derivedDataPath DerivedDataSim \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" | tee simulator-test.log
+            DEVELOPMENT_TEAM=""
+
+      - name: Run ScumArkTouchHUDTests on booted Simulator
+        run: |
+          rm -rf /tmp/scum-hud-screenshots TestResults.xcresult
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project ios/OpenNOWiOS/OpenNOWiOS.xcodeproj \
+            -scheme OpenNOWiOS \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -derivedDataPath DerivedDataSim \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 90 \
+            -maximum-test-execution-time-allowance 180 \
+            -only-testing:OpenNOWiOSTests/ScumArkTouchHUDTests \
+            -resultBundlePath TestResults.xcresult | tee simulator-test.log
 
       - name: Collect Screenshots & Test Log
         if: always()
