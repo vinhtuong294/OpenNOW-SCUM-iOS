@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreMotion
 
 #if os(iOS) && canImport(WebRTC)
 
@@ -10,7 +11,7 @@ enum ScumPCKey: String, CaseIterable, Hashable {
     case shift, ctrl, alt
     case space, c, z, q, e, r, f, v, x, g
     case h, n, l
-    case tab, m, t, b, enter, escape
+    case tab, m, t, b, enter, escape, backspace
     case pageUp, pageDown
     case one, two, three, four, five, six, seven, eight, nine, zero
     case f1, f2, f3, f4
@@ -43,6 +44,7 @@ enum ScumPCKey: String, CaseIterable, Hashable {
         case .b: return .init(virtualKey: 0x42, scanCode: 0x0030)
         case .enter: return .init(virtualKey: 0x0d, scanCode: 0x001c)
         case .escape: return .init(virtualKey: 0x1b, scanCode: 0x0001)
+        case .backspace: return .init(virtualKey: 0x08, scanCode: 0x000e)
         case .pageUp: return .init(virtualKey: 0x21, scanCode: 0xe049)
         case .pageDown: return .init(virtualKey: 0x22, scanCode: 0xe051)
         case .one: return .init(virtualKey: 0x31, scanCode: 0x0002)
@@ -173,6 +175,20 @@ final class ScumInputDispatcher {
     func scrollWheel(notches: Int) {
         guard notches != 0 else { return }
         inputBridge?.sendMouseWheel(delta: notches * 120)
+    }
+
+    func sendDirectText(_ text: String, pressEnter: Bool = false) {
+        guard !text.isEmpty else { return }
+        _ = inputBridge?.sendUnicodeText(text)
+        if pressEnter {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                self?.tapKey(.enter, duration: 0.05)
+            }
+        }
+    }
+
+    func clearFocusedInput() {
+        inputBridge?.clearRemoteText()
     }
 
     func sendChatMessage(_ text: String) {
@@ -333,6 +349,21 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+enum ScumGyroMode: String, Codable, CaseIterable, Identifiable {
+    case off
+    case adsOnly
+    case always
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .off: return "Tắt"
+        case .adsOnly: return "Khi Ngắm"
+        case .always: return "Luôn bật"
+        }
+    }
+}
+
 struct ScumArkSettings: Codable, Equatable {
     var fpsSensitivity: Double = 1.35
     var mouseSensitivity: Double = 1.15
@@ -346,6 +377,8 @@ struct ScumArkSettings: Codable, Equatable {
     var autoMouseOnTab: Bool = true
     var fullTenSlotHotbar: Bool = false
     var showSecondaryLeftButtons: Bool = true
+    var gyroMode: ScumGyroMode = .off
+    var gyroSensitivity: Double = 1.0
     var customPositions: [String: ScumNormalizedPoint] = [:]
 
     func position(for id: ScumHudButtonID) -> ScumNormalizedPoint {
@@ -384,11 +417,69 @@ final class ScumArkHudStore: ObservableObject {
     private var configuredSessionGame: String?
     private var scrollRepeatTimer: Timer?
     private var activeScrollDirection: Int?
+    private let motionManager = CMMotionManager()
+    private var gyroRunning = false
+    var isHoldingADSButton: Bool = false
 
     var isActiveOverlay: Bool { isEnabled }
 
     init() {
         loadSettings()
+    }
+
+    func refreshGyroState() {
+        let shouldRun = isEnabled
+            && settings.gyroMode != .off
+            && !isInventoryMouseMode
+            && !isEditingLayout
+            && !showChatSheet
+            && !showSettingsSheet
+            && motionManager.isDeviceMotionAvailable
+
+        if shouldRun && !gyroRunning {
+            gyroRunning = true
+            motionManager.deviceMotionUpdateInterval = 1.0 / 60.0
+            motionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+                guard let self, let motion else { return }
+                Task { @MainActor in
+                    self.handleGyroSample(motion.rotationRate)
+                }
+            }
+        } else if !shouldRun && gyroRunning {
+            gyroRunning = false
+            motionManager.stopDeviceMotionUpdates()
+        }
+    }
+
+    private func handleGyroSample(_ rate: CMRotationRate) {
+        guard isEnabled, !isInventoryMouseMode, !isEditingLayout else { return }
+        switch settings.gyroMode {
+        case .off:
+            return
+        case .adsOnly:
+            guard adsToggledOn || isHoldingADSButton else { return }
+        case .always:
+            break
+        }
+
+        // Map rotation rate according to current landscape orientation so flipping the phone 180° stays natural
+        let orientation = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first(where: { $0.activationState == .foregroundActive })?
+            .interfaceOrientation ?? .landscapeRight
+
+        let flip: Double = (orientation == .landscapeLeft) ? -1.0 : 1.0
+        let yawRate = -rate.x * flip
+        let pitchRate = -rate.y * flip * (settings.invertY ? -1.0 : 1.0)
+
+        // Small noise deadzone prevents idle sensor drift
+        let deadzone = 0.035
+        let cleanYaw = abs(yawRate) > deadzone ? yawRate : 0
+        let cleanPitch = abs(pitchRate) > deadzone ? pitchRate : 0
+        guard cleanYaw != 0 || cleanPitch != 0 else { return }
+
+        let gain = 6.5 * settings.gyroSensitivity
+        dispatcher.moveMouse(dx: CGFloat(cleanYaw * gain), dy: CGFloat(cleanPitch * gain))
     }
 
     func configureForSession(gameTitle: String, inputBridge: NativeStreamInputBridge) {
@@ -603,6 +694,7 @@ final class ScumArkHudStore: ObservableObject {
 
     func releaseAllInputs() {
         stopContinuousScroll()
+        isHoldingADSButton = false
         autoRunActive = false
         adsToggledOn = false
         leanState = .none
@@ -612,6 +704,7 @@ final class ScumArkHudStore: ObservableObject {
         invShiftActive = false
         invCtrlActive = false
         dispatcher.releaseAll()
+        refreshGyroState()
     }
 
     func translateVietnameseToEnglish(_ text: String) async -> String {
@@ -771,6 +864,19 @@ private final class ScumArkTouchCanvasView: UIView {
 
     nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
     private var lastRenderedHotbarFull = false
+    private var lastBoundsSize: CGSize = .zero
+    private var lastSafeInsets: UIEdgeInsets = .zero
+
+    private var safeLayoutRect: CGRect {
+        let insets = UIEdgeInsets(
+            top: max(safeAreaInsets.top, 4),
+            left: max(safeAreaInsets.left, 8),
+            bottom: max(safeAreaInsets.bottom, 6),
+            right: max(safeAreaInsets.right, 8)
+        )
+        let insetRect = bounds.inset(by: insets)
+        return (insetRect.width > 40 && insetRect.height > 40) ? insetRect : bounds
+    }
 
     init(store: ScumArkHudStore) {
         self.store = store
@@ -866,12 +972,26 @@ private final class ScumArkTouchCanvasView: UIView {
         }
     }
 
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        if safeAreaInsets != lastSafeInsets {
+            lastSafeInsets = safeAreaInsets
+            if !roles.isEmpty { cancelAllActiveTouches() }
+            syncFromStore()
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        if bounds.size != lastBoundsSize {
+            lastBoundsSize = bounds.size
+            if !roles.isEmpty { cancelAllActiveTouches() }
+        }
         syncFromStore()
     }
 
     func syncFromStore() {
+        store.refreshGyroState()
         if lastRenderedHotbarFull != store.settings.fullTenSlotHotbar {
             rebuildHotbar(fullTen: store.settings.fullTenSlotHotbar)
         }
@@ -880,8 +1000,10 @@ private final class ScumArkTouchCanvasView: UIView {
         let editing = store.isEditingLayout
         let opacity = CGFloat(store.settings.hudOpacity)
         let scale = CGFloat(store.settings.buttonScale)
+        let safeRect = safeLayoutRect
 
-        // Position FPS buttons
+        // Position FPS buttons inside safe area so flipping Landscape-Left <-> Landscape-Right
+        // never lets the Dynamic Island or Notch cover edge buttons.
         for (id, node) in buttonNodes {
             let hiddenBySecondary = !store.settings.showSecondaryLeftButtons && (id == .slowWalk || id == .freeLook || id == .holsterCancel)
             node.isHidden = inInventory || hiddenBySecondary
@@ -890,8 +1012,8 @@ private final class ScumArkTouchCanvasView: UIView {
 
             let pos = store.settings.position(for: id)
             let diameter = id.baseDiameter * scale
-            let cx = bounds.width * CGFloat(pos.x)
-            let cy = bounds.height * CGFloat(pos.y)
+            let cx = safeRect.minX + safeRect.width * CGFloat(pos.x)
+            let cy = safeRect.minY + safeRect.height * CGFloat(pos.y)
             node.frame = CGRect(x: cx - diameter / 2, y: cy - diameter / 2, width: diameter, height: diameter)
 
             switch id {
@@ -909,8 +1031,8 @@ private final class ScumArkTouchCanvasView: UIView {
         let slotSize: CGFloat = (slotCount > 5 ? 32 : 38) * min(scale, 1.15)
         let spacing: CGFloat = slotCount > 5 ? 5 : 7
         let totalW = CGFloat(slotCount) * slotSize + CGFloat(max(0, slotCount - 1)) * spacing
-        let startX = (bounds.width - totalW) / 2
-        let bottomY = bounds.height - max(safeAreaInsets.bottom, 6) - slotSize - 6
+        let startX = safeRect.midX - totalW / 2
+        let bottomY = safeRect.maxY - slotSize - 4
         for (index, (_, slotView, label)) in hotbarButtons.enumerated() {
             slotView.isHidden = inInventory || editing
             slotView.alpha = opacity
@@ -923,11 +1045,11 @@ private final class ScumArkTouchCanvasView: UIView {
             label.frame = slotView.bounds
         }
 
-        // Position Floating/Fixed Left Movement Stick
+        // Position Floating/Fixed Left Movement Stick inside safe area
         let ringSize: CGFloat = 114 * scale
         let knobSize: CGFloat = 46 * scale
         if !stickActive {
-            stickOrigin = CGPoint(x: bounds.width * 0.165, y: bounds.height * 0.72)
+            stickOrigin = CGPoint(x: safeRect.minX + safeRect.width * 0.165, y: safeRect.minY + safeRect.height * 0.72)
             stickBaseRing.frame = CGRect(x: stickOrigin.x - ringSize / 2, y: stickOrigin.y - ringSize / 2, width: ringSize, height: ringSize)
             stickBaseRing.layer.cornerRadius = ringSize / 2
             stickKnob.frame = CGRect(x: stickOrigin.x - knobSize / 2, y: stickOrigin.y - knobSize / 2, width: knobSize, height: knobSize)
@@ -1022,7 +1144,10 @@ private final class ScumArkTouchCanvasView: UIView {
 
             // 3. Open Left Half = ARK Mobile Floating Movement Joystick (if no joystick touch already active)
             if pt.x < bounds.width * 0.46 && !stickActive {
-                let origin = store.settings.floatingLeftStick ? pt : CGPoint(x: bounds.width * 0.165, y: bounds.height * 0.72)
+                let safeRect = safeLayoutRect
+                let origin = store.settings.floatingLeftStick
+                    ? pt
+                    : CGPoint(x: safeRect.minX + safeRect.width * 0.165, y: safeRect.minY + safeRect.height * 0.72)
                 stickActive = true
                 stickOrigin = origin
                 stickInLockZone = false
@@ -1055,8 +1180,9 @@ private final class ScumArkTouchCanvasView: UIView {
 
             switch role {
             case .editDrag(let id):
-                let nx = Double(pt.x / max(bounds.width, 1))
-                let ny = Double(pt.y / max(bounds.height, 1))
+                let safeRect = safeLayoutRect
+                let nx = Double((pt.x - safeRect.minX) / max(safeRect.width, 1))
+                let ny = Double((pt.y - safeRect.minY) / max(safeRect.height, 1))
                 store.updateButtonPosition(id, normalized: ScumNormalizedPoint(x: nx, y: ny))
 
             case .joystick:
@@ -1226,6 +1352,7 @@ private final class ScumArkTouchCanvasView: UIView {
             if store.settings.adsToggleMode {
                 store.toggleADSLock()
             } else {
+                store.isHoldingADSButton = true
                 store.dispatcher.pressMouse(3)
             }
         case .interact:
@@ -1276,6 +1403,7 @@ private final class ScumArkTouchCanvasView: UIView {
             store.dispatcher.releaseMouse(1)
         case .ads:
             if !store.settings.adsToggleMode {
+                store.isHoldingADSButton = false
                 store.dispatcher.releaseMouse(3)
             }
         case .interact:
@@ -1464,7 +1592,7 @@ struct ScumArkTouchHUDLayer: View {
                 hudPill(title: "Mic", icon: store.micActive ? "mic.fill" : "mic.slash.fill", tint: store.micActive ? .green : .white, highlighted: store.micActive) {
                     store.toggleMic()
                 }
-                hudPill(title: "Chat", icon: "bubble.left.and.text.bubble.right.fill", tint: .blue) {
+                hudPill(title: "Gõ/Chat", icon: "keyboard.fill", tint: .blue) {
                     store.releaseAllInputs()
                     store.showChatSheet = true
                 }
@@ -1712,11 +1840,12 @@ struct ScumArkTouchHUDLayer: View {
     }
 }
 
-// MARK: - Vietnamese -> English Quick Chat Modal
+// MARK: - Vietnamese -> English Quick Chat & Direct Typing Modal
 
 private struct ScumQuickChatOverlay: View {
     @ObservedObject var store: ScumArkHudStore
     @State private var draft = ""
+    @State private var directInputMode = false
     @State private var autoTranslate = true
     @State private var sending = false
 
@@ -1737,16 +1866,12 @@ private struct ScumQuickChatOverlay: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("Chat SCUM (Việt → Anh)", systemImage: "bubble.left.and.text.bubble.right.fill")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.white)
-                    Spacer()
-                    Toggle("Dịch sang EN", isOn: $autoTranslate)
-                        .labelsHidden()
-                        .tint(.green)
-                    Text("Dịch EN")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
+                    Picker("Chế độ gõ", selection: $directInputMode) {
+                        Text("💬 Chat (Việt→Anh)").tag(false)
+                        Text("⌨️ Gõ trực tiếp").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+
                     Button {
                         store.showChatSheet = false
                     } label: {
@@ -1757,28 +1882,50 @@ private struct ScumQuickChatOverlay: View {
                     .buttonStyle(.plain)
                 }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(quickPhrases, id: \.0) { item in
-                            Button(item.0) {
-                                store.dispatcher.sendChatMessage(item.1)
-                                store.showToast("Đã gửi: \(item.1)")
-                                store.showChatSheet = false
-                            }
+                if !directInputMode {
+                    HStack {
+                        Toggle("Tự dịch tiếng Việt → tiếng Anh", isOn: $autoTranslate)
                             .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color.white.opacity(0.14), in: Capsule())
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.white.opacity(0.9))
+                            .tint(.green)
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(quickPhrases, id: \.0) { item in
+                                Button(item.0) {
+                                    store.dispatcher.sendChatMessage(item.1)
+                                    store.showToast("Đã gửi: \(item.1)")
+                                    store.showChatSheet = false
+                                }
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.14), in: Capsule())
+                                .foregroundStyle(.white)
+                            }
                         }
+                    }
+                } else {
+                    HStack(spacing: 6) {
+                        directKeyBtn("⌫ Xóa") { store.dispatcher.tapKey(.backspace) }
+                        directKeyBtn("Xóa hết") { store.dispatcher.clearFocusedInput() }
+                        directKeyBtn("↵ Enter") { store.dispatcher.tapKey(.enter) }
+                        directKeyBtn("Tab") { store.dispatcher.tapKey(.tab) }
+                        directKeyBtn("Esc") { store.dispatcher.tapKey(.escape) }
                     }
                 }
 
                 HStack(spacing: 8) {
-                    TextField("Nhập tiếng Việt để gửi vào game...", text: $draft)
-                        .textFieldStyle(.roundedBorder)
-                        .submitLabel(.send)
-                        .onSubmit { sendDraft() }
+                    TextField(
+                        directInputMode
+                            ? "Gõ tên server / tài khoản / mật khẩu..."
+                            : "Nhập tiếng Việt để gửi vào chat game...",
+                        text: $draft
+                    )
+                    .textFieldStyle(.roundedBorder)
+                    .submitLabel(.send)
+                    .onSubmit { sendDraft() }
 
                     Button {
                         sendDraft()
@@ -1786,7 +1933,7 @@ private struct ScumQuickChatOverlay: View {
                         if sending {
                             ProgressView().tint(.white)
                         } else {
-                            Text("Gửi")
+                            Text(directInputMode ? "Điền" : "Gửi")
                                 .font(.subheadline.weight(.bold))
                         }
                     }
@@ -1798,16 +1945,35 @@ private struct ScumQuickChatOverlay: View {
                 }
             }
             .padding(14)
-            .frame(maxWidth: 480)
+            .frame(maxWidth: 490)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
             .padding(.horizontal, 16)
         }
     }
 
+    private func directKeyBtn(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.caption.weight(.bold))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.15), in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(.white)
+            .buttonStyle(.plain)
+    }
+
     private func sendDraft() {
         let raw = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty, !sending else { return }
+
+        if directInputMode {
+            store.dispatcher.sendDirectText(raw, pressEnter: false)
+            store.showToast("Đã nhập: \(raw)")
+            draft = ""
+            store.showChatSheet = false
+            return
+        }
+
         sending = true
         Task {
             let finalMsg = autoTranslate ? await store.translateVietnameseToEnglish(raw) : raw
@@ -1886,6 +2052,20 @@ private struct ScumHudSettingsOverlay: View {
                         sliderRow("Kích thước nút", value: $store.settings.buttonScale, range: 0.75...1.30, format: "%.0f%%", multiplier: 100)
                         sliderRow("Độ rõ nút (Opacity)", value: $store.settings.hudOpacity, range: 0.25...1.0, format: "%.0f%%", multiplier: 100)
 
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Cảm biến xoay điện thoại để ngắm (Gyroscope)")
+                            Picker("Gyroscope", selection: $store.settings.gyroMode) {
+                                ForEach(ScumGyroMode.allCases) { mode in
+                                    Text(mode.label).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+
+                        if store.settings.gyroMode != .off {
+                            sliderRow("Độ nhạy Gyroscope", value: $store.settings.gyroSensitivity, range: 0.3...2.5, format: "%.2fx")
+                        }
+
                         Toggle("Joystick nổi kiểu ARK (chạm đâu chạy đó bên trái)", isOn: $store.settings.floatingLeftStick)
                         Toggle("Chạm nhanh nửa phải để đánh / bắn (kiểu ARK)", isOn: $store.settings.rightTapAttack)
                         Toggle("Ngắm (ADS) dạng bật/tắt 1 chạm (thay vì giữ)", isOn: $store.settings.adsToggleMode)
@@ -1909,6 +2089,7 @@ private struct ScumHudSettingsOverlay: View {
         }
         .onChangeCompat(of: store.settings) { _ in
             store.saveSettings()
+            store.refreshGyroState()
         }
     }
 
