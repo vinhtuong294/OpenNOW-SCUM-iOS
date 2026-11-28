@@ -1,0 +1,1997 @@
+import SwiftUI
+import UIKit
+
+#if os(iOS) && canImport(WebRTC)
+
+// MARK: - SCUM PC Key Definitions
+
+enum ScumPCKey: String, CaseIterable, Hashable {
+    case w, a, s, d
+    case shift, ctrl, alt
+    case space, c, z, q, e, r, f, v, x, g
+    case h, n, l
+    case tab, m, t, b, enter, escape
+    case pageUp, pageDown
+    case one, two, three, four, five, six, seven, eight, nine, zero
+    case f1, f2, f3, f4
+
+    var mapping: NativeStreamKeyboardMapping {
+        switch self {
+        case .w: return .init(virtualKey: 0x57, scanCode: 0x0011)
+        case .a: return .init(virtualKey: 0x41, scanCode: 0x001e)
+        case .s: return .init(virtualKey: 0x53, scanCode: 0x001f)
+        case .d: return .init(virtualKey: 0x44, scanCode: 0x0020)
+        case .shift: return .init(virtualKey: 0xa0, scanCode: 0x002a)
+        case .ctrl: return .init(virtualKey: 0xa2, scanCode: 0x001d)
+        case .alt: return .init(virtualKey: 0xa4, scanCode: 0x0038)
+        case .space: return .init(virtualKey: 0x20, scanCode: 0x0039)
+        case .c: return .init(virtualKey: 0x43, scanCode: 0x002e)
+        case .z: return .init(virtualKey: 0x5a, scanCode: 0x002c)
+        case .q: return .init(virtualKey: 0x51, scanCode: 0x0010)
+        case .e: return .init(virtualKey: 0x45, scanCode: 0x0012)
+        case .r: return .init(virtualKey: 0x52, scanCode: 0x0013)
+        case .f: return .init(virtualKey: 0x46, scanCode: 0x0021)
+        case .v: return .init(virtualKey: 0x56, scanCode: 0x002f)
+        case .x: return .init(virtualKey: 0x58, scanCode: 0x002d)
+        case .g: return .init(virtualKey: 0x47, scanCode: 0x0022)
+        case .h: return .init(virtualKey: 0x48, scanCode: 0x0023)
+        case .n: return .init(virtualKey: 0x4e, scanCode: 0x0031)
+        case .l: return .init(virtualKey: 0x4c, scanCode: 0x0026)
+        case .tab: return .init(virtualKey: 0x09, scanCode: 0x000f)
+        case .m: return .init(virtualKey: 0x4d, scanCode: 0x0032)
+        case .t: return .init(virtualKey: 0x54, scanCode: 0x0014)
+        case .b: return .init(virtualKey: 0x42, scanCode: 0x0030)
+        case .enter: return .init(virtualKey: 0x0d, scanCode: 0x001c)
+        case .escape: return .init(virtualKey: 0x1b, scanCode: 0x0001)
+        case .pageUp: return .init(virtualKey: 0x21, scanCode: 0xe049)
+        case .pageDown: return .init(virtualKey: 0x22, scanCode: 0xe051)
+        case .one: return .init(virtualKey: 0x31, scanCode: 0x0002)
+        case .two: return .init(virtualKey: 0x32, scanCode: 0x0003)
+        case .three: return .init(virtualKey: 0x33, scanCode: 0x0004)
+        case .four: return .init(virtualKey: 0x34, scanCode: 0x0005)
+        case .five: return .init(virtualKey: 0x35, scanCode: 0x0006)
+        case .six: return .init(virtualKey: 0x36, scanCode: 0x0007)
+        case .seven: return .init(virtualKey: 0x37, scanCode: 0x0008)
+        case .eight: return .init(virtualKey: 0x38, scanCode: 0x0009)
+        case .nine: return .init(virtualKey: 0x39, scanCode: 0x000a)
+        case .zero: return .init(virtualKey: 0x30, scanCode: 0x000b)
+        case .f1: return .init(virtualKey: 0x70, scanCode: 0x003b)
+        case .f2: return .init(virtualKey: 0x71, scanCode: 0x003c)
+        case .f3: return .init(virtualKey: 0x72, scanCode: 0x003d)
+        case .f4: return .init(virtualKey: 0x73, scanCode: 0x003e)
+        }
+    }
+
+    var modifierBit: UInt16 {
+        switch self {
+        case .shift: return 0x01
+        case .ctrl: return 0x02
+        case .alt: return 0x04
+        default: return 0
+        }
+    }
+
+    static let hotbarFive: [ScumPCKey] = [.one, .two, .three, .four, .five]
+    static let hotbarTen: [ScumPCKey] = [.one, .two, .three, .four, .five, .six, .seven, .eight, .nine, .zero]
+}
+
+// MARK: - Reference-Counted Input Dispatcher
+
+@MainActor
+final class ScumInputDispatcher {
+    weak var inputBridge: NativeStreamInputBridge?
+    private var keyRefCounts: [ScumPCKey: Int] = [:]
+    private var mouseRefCounts: [Int: Int] = [:]
+    private var activeJoystickKeys: Set<ScumPCKey> = []
+
+    var activeModifiers: UInt16 {
+        var flags: UInt16 = 0
+        if (keyRefCounts[.shift] ?? 0) > 0 { flags |= 0x01 }
+        if (keyRefCounts[.ctrl] ?? 0) > 0 { flags |= 0x02 }
+        if (keyRefCounts[.alt] ?? 0) > 0 { flags |= 0x04 }
+        return flags
+    }
+
+    func pressKey(_ key: ScumPCKey) {
+        let next = (keyRefCounts[key] ?? 0) + 1
+        keyRefCounts[key] = next
+        if next == 1 {
+            inputBridge?.sendKey(mapping: key.mapping, pressed: true, modifiers: activeModifiers)
+        }
+    }
+
+    func releaseKey(_ key: ScumPCKey) {
+        guard let current = keyRefCounts[key], current > 0 else { return }
+        let next = current - 1
+        if next == 0 {
+            keyRefCounts.removeValue(forKey: key)
+            inputBridge?.sendKey(mapping: key.mapping, pressed: false, modifiers: activeModifiers)
+        } else {
+            keyRefCounts[key] = next
+        }
+    }
+
+    func tapKey(_ key: ScumPCKey, duration: TimeInterval = 0.055) {
+        pressKey(key)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+            self?.releaseKey(key)
+        }
+    }
+
+    func tapCombo(modifier: ScumPCKey, key: ScumPCKey) {
+        pressKey(modifier)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+            self?.pressKey(key)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.055) { [weak self] in
+                self?.releaseKey(key)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak self] in
+                    self?.releaseKey(modifier)
+                }
+            }
+        }
+    }
+
+    func setJoystickKeys(_ desired: Set<ScumPCKey>) {
+        let toRelease = activeJoystickKeys.subtracting(desired)
+        let toPress = desired.subtracting(activeJoystickKeys)
+        activeJoystickKeys = desired
+        for k in toRelease { releaseKey(k) }
+        for k in toPress { pressKey(k) }
+    }
+
+    func pressMouse(_ button: Int) {
+        let next = (mouseRefCounts[button] ?? 0) + 1
+        mouseRefCounts[button] = next
+        if next == 1 {
+            inputBridge?.sendMouseButton(button, pressed: true)
+        }
+    }
+
+    func releaseMouse(_ button: Int) {
+        guard let current = mouseRefCounts[button], current > 0 else { return }
+        let next = current - 1
+        if next == 0 {
+            mouseRefCounts.removeValue(forKey: button)
+            inputBridge?.sendMouseButton(button, pressed: false)
+        } else {
+            mouseRefCounts[button] = next
+        }
+    }
+
+    func tapMouse(_ button: Int, duration: TimeInterval = 0.05) {
+        pressMouse(button)
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+            self?.releaseMouse(button)
+        }
+    }
+
+    func moveMouse(dx: CGFloat, dy: CGFloat) {
+        guard dx != 0 || dy != 0 else { return }
+        inputBridge?.sendTouchMouseMove(dx: dx, dy: dy)
+    }
+
+    func scrollWheel(notches: Int) {
+        guard notches != 0 else { return }
+        inputBridge?.sendMouseWheel(delta: notches * 120)
+    }
+
+    func sendChatMessage(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        tapKey(.t, duration: 0.05)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+            guard let self else { return }
+            _ = self.inputBridge?.sendUnicodeText(trimmed)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                self?.tapKey(.enter, duration: 0.05)
+            }
+        }
+    }
+
+    func releaseAll() {
+        let heldKeys = Array(keyRefCounts.keys)
+        let heldButtons = Array(mouseRefCounts.keys)
+        keyRefCounts.removeAll()
+        mouseRefCounts.removeAll()
+        activeJoystickKeys.removeAll()
+        for button in heldButtons {
+            inputBridge?.sendMouseButton(button, pressed: false)
+        }
+        for key in heldKeys {
+            inputBridge?.sendKey(mapping: key.mapping, pressed: false, modifiers: 0)
+        }
+    }
+}
+
+// MARK: - Persistent Layout & Preferences
+
+struct ScumNormalizedPoint: Codable, Equatable {
+    var x: Double
+    var y: Double
+}
+
+enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
+    case fireLeft
+    case autoRun
+    case freeLook
+    case speedUp
+    case speedDown
+    case leanLeft
+    case leanRight
+    case fireRight
+    case ads
+    case interact
+    case reload
+    case combatMode
+    case viewToggle
+    case jump
+    case crouch
+    case prone
+    case holsterCancel
+    case slowWalk
+
+    var id: String { rawValue }
+
+    var defaultPosition: ScumNormalizedPoint {
+        switch self {
+        // Left side (ARK / PUBG ergonomic layout)
+        case .fireLeft:      return .init(x: 0.11, y: 0.34)
+        case .autoRun:       return .init(x: 0.06, y: 0.50)
+        case .freeLook:      return .init(x: 0.21, y: 0.43)
+        case .speedUp:       return .init(x: 0.055, y: 0.64)
+        case .speedDown:     return .init(x: 0.055, y: 0.78)
+        case .leanLeft:      return .init(x: 0.21, y: 0.28)
+        case .leanRight:     return .init(x: 0.28, y: 0.28)
+        case .slowWalk:      return .init(x: 0.14, y: 0.50)
+
+        // Right side (ARK Mobile curved thumb cluster)
+        case .fireRight:     return .init(x: 0.86, y: 0.67)
+        case .ads:           return .init(x: 0.93, y: 0.47)
+        case .interact:      return .init(x: 0.75, y: 0.55)
+        case .reload:        return .init(x: 0.77, y: 0.39)
+        case .combatMode:    return .init(x: 0.86, y: 0.32)
+        case .viewToggle:    return .init(x: 0.94, y: 0.31)
+        case .jump:          return .init(x: 0.92, y: 0.85)
+        case .crouch:        return .init(x: 0.77, y: 0.85)
+        case .prone:         return .init(x: 0.68, y: 0.85)
+        case .holsterCancel: return .init(x: 0.68, y: 0.69)
+        }
+    }
+
+    var baseDiameter: CGFloat {
+        switch self {
+        case .fireRight: return 68
+        case .fireLeft, .ads, .interact: return 54
+        case .jump, .reload, .crouch: return 46
+        case .prone, .combatMode, .autoRun, .freeLook, .leanLeft, .leanRight: return 42
+        case .speedUp, .speedDown, .viewToggle, .holsterCancel, .slowWalk: return 38
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .fireLeft: return "Bắn"
+        case .fireRight: return "BẮN"
+        case .ads: return "Ngắm"
+        case .interact: return "F"
+        case .reload: return "R"
+        case .jump: return "Nhảy"
+        case .crouch: return "C"
+        case .prone: return "Z"
+        case .leanLeft: return "Q"
+        case .leanRight: return "E"
+        case .autoRun: return "Chạy"
+        case .freeLook: return "Alt"
+        case .speedUp: return "Tốc+"
+        case .speedDown: return "Tốc-"
+        case .combatMode: return "V"
+        case .viewToggle: return "1P/3P"
+        case .holsterCancel: return "X"
+        case .slowWalk: return "Ctrl"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .fireLeft, .fireRight: return "scope"
+        case .ads: return "viewfinder"
+        case .interact: return "hand.tap.fill"
+        case .reload: return "arrow.clockwise"
+        case .jump: return "arrow.up"
+        case .crouch: return "figure.fall"
+        case .prone: return "bed.double.fill"
+        case .leanLeft: return "arrow.turn.up.left"
+        case .leanRight: return "arrow.turn.up.right"
+        case .autoRun: return "figure.run"
+        case .freeLook: return "eye.fill"
+        case .speedUp: return "plus"
+        case .speedDown: return "minus"
+        case .combatMode: return "shield.lefthalf.filled"
+        case .viewToggle: return "camera.viewfinder"
+        case .holsterCancel: return "xmark"
+        case .slowWalk: return "tortoise.fill"
+        }
+    }
+
+    var accentColor: UIColor {
+        switch self {
+        case .fireLeft, .fireRight: return UIColor(red: 0.96, green: 0.30, blue: 0.26, alpha: 1)
+        case .ads: return UIColor(red: 0.98, green: 0.72, blue: 0.22, alpha: 1)
+        case .interact: return UIColor(red: 0.20, green: 0.84, blue: 0.56, alpha: 1)
+        case .reload: return UIColor(red: 0.30, green: 0.72, blue: 0.98, alpha: 1)
+        case .autoRun, .speedUp, .speedDown: return UIColor(red: 0.42, green: 0.88, blue: 0.62, alpha: 1)
+        case .combatMode, .freeLook: return UIColor(red: 0.96, green: 0.62, blue: 0.24, alpha: 1)
+        default: return UIColor(white: 0.92, alpha: 1)
+        }
+    }
+
+    var allowsDragAim: Bool {
+        switch self {
+        case .fireRight, .fireLeft, .ads, .interact, .freeLook: return true
+        default: return false
+        }
+    }
+}
+
+struct ScumArkSettings: Codable, Equatable {
+    var fpsSensitivity: Double = 1.35
+    var mouseSensitivity: Double = 1.15
+    var invertY: Bool = false
+    var hudOpacity: Double = 0.76
+    var buttonScale: Double = 1.0
+    var floatingLeftStick: Bool = true
+    var rightTapAttack: Bool = false
+    var adsToggleMode: Bool = false
+    var leanToggleMode: Bool = true
+    var autoMouseOnTab: Bool = true
+    var fullTenSlotHotbar: Bool = false
+    var showSecondaryLeftButtons: Bool = true
+    var customPositions: [String: ScumNormalizedPoint] = [:]
+
+    func position(for id: ScumHudButtonID) -> ScumNormalizedPoint {
+        customPositions[id.rawValue] ?? id.defaultPosition
+    }
+}
+
+enum ScumLeanState: Equatable {
+    case none, left, right
+}
+
+@MainActor
+final class ScumArkHudStore: ObservableObject {
+    private static let settingsKey = "opennow.scum.arkhud.settings.v1"
+
+    @Published var isEnabled: Bool = false
+    @Published var isInventoryMouseMode: Bool = false
+    @Published var isEditingLayout: Bool = false
+    @Published var showExtraDrawer: Bool = false
+    @Published var showChatSheet: Bool = false
+    @Published var showSettingsSheet: Bool = false
+    @Published var settings: ScumArkSettings = ScumArkSettings()
+
+    @Published var autoRunActive: Bool = false
+    @Published var adsToggledOn: Bool = false
+    @Published var leanState: ScumLeanState = .none
+    @Published var micActive: Bool = false
+    @Published var slowWalkActive: Bool = false
+    @Published var dragDropHolding: Bool = false
+    @Published var invShiftActive: Bool = false
+    @Published var invCtrlActive: Bool = false
+    @Published var toastText: String?
+
+    let dispatcher = ScumInputDispatcher()
+    private var toastWorkItem: DispatchWorkItem?
+    private var configuredSessionGame: String?
+    private var scrollRepeatTimer: Timer?
+    private var activeScrollDirection: Int?
+
+    var isActiveOverlay: Bool { isEnabled }
+
+    init() {
+        loadSettings()
+    }
+
+    func configureForSession(gameTitle: String, inputBridge: NativeStreamInputBridge) {
+        dispatcher.inputBridge = inputBridge
+        if configuredSessionGame != gameTitle {
+            configuredSessionGame = gameTitle
+            if gameTitle.localizedCaseInsensitiveContains("scum") {
+                isEnabled = true
+                showToast("SCUM ARK HUD đã bật")
+            }
+        }
+    }
+
+    func toggleEnabled() {
+        isEnabled.toggle()
+        if !isEnabled {
+            releaseAllInputs()
+            showExtraDrawer = false
+            isEditingLayout = false
+            isInventoryMouseMode = false
+        } else {
+            showToast("SCUM ARK HUD: BẬT")
+        }
+    }
+
+    func toggleInventoryMouseMode(manual: Bool = true) {
+        isInventoryMouseMode.toggle()
+        releaseMovementAndCombatStates()
+        if manual {
+            showToast(isInventoryMouseMode ? "Chế độ Chuột Balo" : "Chế độ Chiến đấu FPS")
+        }
+    }
+
+    func triggerInventoryTab() {
+        dispatcher.tapKey(.tab)
+        if settings.autoMouseOnTab {
+            isInventoryMouseMode.toggle()
+            releaseMovementAndCombatStates()
+            showToast(isInventoryMouseMode ? "Balo — Chế độ Chuột" : "Đóng Balo — FPS")
+        }
+    }
+
+    func triggerMapToggle() {
+        dispatcher.tapKey(.m)
+        if settings.autoMouseOnTab {
+            isInventoryMouseMode.toggle()
+            releaseMovementAndCombatStates()
+            showToast(isInventoryMouseMode ? "Bản đồ — Chế độ Chuột" : "Đóng Bản đồ — FPS")
+        }
+    }
+
+    func closeOverlayWithKey(_ key: ScumPCKey) {
+        dispatcher.tapKey(key)
+        isInventoryMouseMode = false
+        releaseInventoryStates()
+        showToast("Về chế độ FPS")
+    }
+
+    func setAutoRun(_ active: Bool) {
+        guard autoRunActive != active else { return }
+        autoRunActive = active
+        if active {
+            dispatcher.pressKey(.w)
+            dispatcher.pressKey(.shift)
+            showToast("Khóa chạy tự động: BẬT")
+        } else {
+            dispatcher.releaseKey(.w)
+            dispatcher.releaseKey(.shift)
+        }
+    }
+
+    func toggleAutoRun() {
+        setAutoRun(!autoRunActive)
+    }
+
+    func toggleADSLock() {
+        adsToggledOn.toggle()
+        if adsToggledOn {
+            dispatcher.pressMouse(3)
+        } else {
+            dispatcher.releaseMouse(3)
+        }
+    }
+
+    func toggleLean(_ target: ScumLeanState) {
+        let previous = leanState
+        if previous == .left { dispatcher.releaseKey(.q) }
+        if previous == .right { dispatcher.releaseKey(.e) }
+        if previous == target {
+            leanState = .none
+        } else {
+            leanState = target
+            if target == .left { dispatcher.pressKey(.q) }
+            if target == .right { dispatcher.pressKey(.e) }
+        }
+    }
+
+    func toggleMic() {
+        micActive.toggle()
+        if micActive {
+            dispatcher.pressKey(.b)
+            showToast("Mic (B): Đang bật")
+        } else {
+            dispatcher.releaseKey(.b)
+            showToast("Mic (B): Tắt")
+        }
+    }
+
+    func toggleSlowWalk() {
+        slowWalkActive.toggle()
+        if slowWalkActive {
+            dispatcher.pressKey(.ctrl)
+            showToast("Đi nhẹ (Ctrl): BẬT")
+        } else {
+            dispatcher.releaseKey(.ctrl)
+            showToast("Đi nhẹ (Ctrl): TẮT")
+        }
+    }
+
+    func setDragDropHold(_ holding: Bool) {
+        guard dragDropHolding != holding else { return }
+        dragDropHolding = holding
+        if holding {
+            dispatcher.pressMouse(1)
+        } else {
+            dispatcher.releaseMouse(1)
+        }
+    }
+
+    func toggleInvShift() {
+        invShiftActive.toggle()
+        if invShiftActive { dispatcher.pressKey(.shift) } else { dispatcher.releaseKey(.shift) }
+    }
+
+    func toggleInvCtrl() {
+        invCtrlActive.toggle()
+        if invCtrlActive { dispatcher.pressKey(.ctrl) } else { dispatcher.releaseKey(.ctrl) }
+    }
+
+    func startContinuousScroll(notches: Int) {
+        if scrollRepeatTimer != nil && activeScrollDirection == notches { return }
+        stopContinuousScroll()
+        activeScrollDirection = notches
+        dispatcher.scrollWheel(notches: notches)
+        scrollRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.12, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.dispatcher.scrollWheel(notches: notches)
+            }
+        }
+    }
+
+    func stopContinuousScroll() {
+        scrollRepeatTimer?.invalidate()
+        scrollRepeatTimer = nil
+        activeScrollDirection = nil
+    }
+
+    func updateButtonPosition(_ id: ScumHudButtonID, normalized: ScumNormalizedPoint) {
+        let clamped = ScumNormalizedPoint(
+            x: min(max(normalized.x, 0.04), 0.96),
+            y: min(max(normalized.y, 0.14), 0.93)
+        )
+        settings.customPositions[id.rawValue] = clamped
+        saveSettings()
+    }
+
+    func resetLayoutPositions() {
+        settings.customPositions.removeAll()
+        saveSettings()
+        showToast("Đã đặt lại vị trí nút mặc định")
+    }
+
+    func saveSettings() {
+        if let data = try? JSONEncoder().encode(settings) {
+            UserDefaults.standard.set(data, forKey: Self.settingsKey)
+        }
+    }
+
+    private func loadSettings() {
+        guard let data = UserDefaults.standard.data(forKey: Self.settingsKey),
+              let decoded = try? JSONDecoder().decode(ScumArkSettings.self, from: data) else {
+            return
+        }
+        settings = decoded
+    }
+
+    func showToast(_ message: String) {
+        toastWorkItem?.cancel()
+        toastText = message
+        let work = DispatchWorkItem { [weak self] in
+            self?.toastText = nil
+        }
+        toastWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+    }
+
+    private func releaseMovementAndCombatStates() {
+        if autoRunActive { setAutoRun(false) }
+        if adsToggledOn { toggleADSLock() }
+        if leanState != .none { toggleLean(.none) }
+        if slowWalkActive { toggleSlowWalk() }
+        dispatcher.setJoystickKeys([])
+        releaseInventoryStates()
+    }
+
+    private func releaseInventoryStates() {
+        stopContinuousScroll()
+        if dragDropHolding { setDragDropHold(false) }
+        if invShiftActive { toggleInvShift() }
+        if invCtrlActive { toggleInvCtrl() }
+    }
+
+    func releaseAllInputs() {
+        stopContinuousScroll()
+        autoRunActive = false
+        adsToggledOn = false
+        leanState = .none
+        micActive = false
+        slowWalkActive = false
+        dragDropHolding = false
+        invShiftActive = false
+        invCtrlActive = false
+        dispatcher.releaseAll()
+    }
+
+    func translateVietnameseToEnglish(_ text: String) async -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://translate.googleapis.com/translate_a/single?client=gtx&sl=vi&tl=en&dt=t&q=\(encoded)") else {
+            return trimmed
+        }
+        do {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 4.0
+            let (data, _) = try await URLSession.shared.data(for: request)
+            if let root = try JSONSerialization.jsonObject(with: data) as? [Any],
+               let sentences = root.first as? [Any] {
+                let joined = sentences.compactMap { ($0 as? [Any])?.first as? String }.joined()
+                if !joined.isEmpty { return joined }
+            }
+        } catch {
+            // Fall back to original text if offline or rate-limited
+        }
+        return trimmed
+    }
+}
+
+// MARK: - Unified UIKit Multi-Touch Surface (120Hz ARK-Mobile Feel)
+
+private struct ScumArkTouchSurfaceRepresentable: UIViewRepresentable {
+    @ObservedObject var store: ScumArkHudStore
+
+    func makeUIView(context: Context) -> ScumArkTouchCanvasView {
+        let view = ScumArkTouchCanvasView(store: store)
+        return view
+    }
+
+    func updateUIView(_ uiView: ScumArkTouchCanvasView, context: Context) {
+        uiView.syncFromStore()
+    }
+
+    static func dismantleUIView(_ uiView: ScumArkTouchCanvasView, coordinator: ()) {
+        uiView.teardown()
+    }
+}
+
+private final class ScumArkButtonNode: UIView {
+    let buttonID: ScumHudButtonID
+    private let bgView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let borderLayer = CAShapeLayer()
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+
+    var isHighlightedState = false {
+        didSet { updateAppearance() }
+    }
+    var isToggledActive = false {
+        didSet { updateAppearance() }
+    }
+    var isEditingMode = false {
+        didSet { updateAppearance() }
+    }
+
+    init(id: ScumHudButtonID) {
+        self.buttonID = id
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+
+        bgView.clipsToBounds = true
+        bgView.isUserInteractionEnabled = false
+        addSubview(bgView)
+
+        iconView.image = UIImage(systemName: id.symbolName)
+        iconView.contentMode = .scaleAspectFit
+        iconView.tintColor = .white
+        addSubview(iconView)
+
+        titleLabel.text = id.title
+        titleLabel.textAlignment = .center
+        titleLabel.textColor = .white
+        titleLabel.font = .systemFont(ofSize: 10, weight: .bold)
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.65
+        addSubview(titleLabel)
+
+        borderLayer.fillColor = UIColor.clear.cgColor
+        borderLayer.lineWidth = 1.6
+        layer.addSublayer(borderLayer)
+
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let d = min(bounds.width, bounds.height)
+        bgView.frame = bounds
+        bgView.layer.cornerRadius = d / 2
+        borderLayer.frame = bounds
+        borderLayer.path = UIBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1)).cgPath
+
+        let iconSize = d * 0.36
+        iconView.frame = CGRect(x: (bounds.width - iconSize) / 2, y: d * 0.16, width: iconSize, height: iconSize)
+        titleLabel.frame = CGRect(x: 3, y: d * 0.56, width: bounds.width - 6, height: d * 0.32)
+    }
+
+    private func updateAppearance() {
+        let accent = buttonID.accentColor
+        if isEditingMode {
+            borderLayer.strokeColor = UIColor.systemCyan.cgColor
+            borderLayer.lineDashPattern = [4, 3]
+            bgView.backgroundColor = UIColor.systemCyan.withAlphaComponent(0.22)
+        } else {
+            borderLayer.lineDashPattern = nil
+            if isHighlightedState || isToggledActive {
+                borderLayer.strokeColor = accent.cgColor
+                bgView.backgroundColor = accent.withAlphaComponent(0.45)
+                transform = isHighlightedState ? CGAffineTransform(scaleX: 0.92, y: 0.92) : .identity
+            } else {
+                borderLayer.strokeColor = accent.withAlphaComponent(0.55).cgColor
+                bgView.backgroundColor = UIColor.black.withAlphaComponent(0.24)
+                transform = .identity
+            }
+        }
+        iconView.tintColor = (isHighlightedState || isToggledActive) ? .white : accent
+    }
+}
+
+private final class ScumArkTouchCanvasView: UIView {
+    private enum TouchRole {
+        case joystick(origin: CGPoint)
+        case look(lastPoint: CGPoint, startPoint: CGPoint, startTime: TimeInterval, moved: Bool)
+        case button(id: ScumHudButtonID, lastPoint: CGPoint)
+        case editDrag(id: ScumHudButtonID)
+        case trackpad(lastPoint: CGPoint, startPoint: CGPoint, startTime: TimeInterval, moved: Bool)
+        case hotbarSlot(key: ScumPCKey)
+    }
+
+    private let store: ScumArkHudStore
+    private var roles: [ObjectIdentifier: TouchRole] = [:]
+    private var buttonNodes: [ScumHudButtonID: ScumArkButtonNode] = [:]
+    private var hotbarButtons: [(ScumPCKey, UIView, UILabel)] = []
+
+    // Dynamic ARK-Mobile Floating Joystick Visuals
+    private let stickBaseRing = UIView()
+    private let stickKnob = UIView()
+    private let stickLockPill = UILabel()
+    private var stickOrigin: CGPoint = .zero
+    private var stickActive = false
+    private var stickInLockZone = false
+
+    // Two-finger trackpad tracking (inventory mode)
+    private var trackpadTouches: [UITouch] = []
+    private var lastTwoFingerMidY: CGFloat?
+    private var twoFingerMoved = false
+    private var twoFingerStartTime: TimeInterval = 0
+    private var twoFingerScrollRemainder: CGFloat = 0
+
+    nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
+    private var lastRenderedHotbarFull = false
+
+    init(store: ScumArkHudStore) {
+        self.store = store
+        super.init(frame: .zero)
+        isMultipleTouchEnabled = true
+        backgroundColor = .clear
+
+        setupJoystickVisuals()
+        setupButtons()
+        rebuildHotbar(fullTen: store.settings.fullTenSlotHotbar)
+
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.cancelAllActiveTouches()
+            }
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+        }
+    }
+
+    func teardown() {
+        cancelAllActiveTouches()
+    }
+
+    private func setupJoystickVisuals() {
+        stickBaseRing.isUserInteractionEnabled = false
+        stickBaseRing.backgroundColor = UIColor.black.withAlphaComponent(0.18)
+        stickBaseRing.layer.borderWidth = 1.6
+        stickBaseRing.layer.borderColor = UIColor.white.withAlphaComponent(0.32).cgColor
+        addSubview(stickBaseRing)
+
+        stickKnob.isUserInteractionEnabled = false
+        stickKnob.backgroundColor = UIColor.white.withAlphaComponent(0.55)
+        stickKnob.layer.borderWidth = 1.5
+        stickKnob.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
+        addSubview(stickKnob)
+
+        stickLockPill.isUserInteractionEnabled = false
+        stickLockPill.text = "🏃 KHÓA CHẠY"
+        stickLockPill.textAlignment = .center
+        stickLockPill.font = .systemFont(ofSize: 10, weight: .bold)
+        stickLockPill.textColor = .white
+        stickLockPill.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.38)
+        stickLockPill.layer.cornerRadius = 12
+        stickLockPill.layer.masksToBounds = true
+        stickLockPill.layer.borderWidth = 1.2
+        stickLockPill.layer.borderColor = UIColor.systemGreen.cgColor
+        stickLockPill.isHidden = true
+        addSubview(stickLockPill)
+    }
+
+    private func setupButtons() {
+        for id in ScumHudButtonID.allCases {
+            let node = ScumArkButtonNode(id: id)
+            addSubview(node)
+            buttonNodes[id] = node
+        }
+    }
+
+    private func rebuildHotbar(fullTen: Bool) {
+        lastRenderedHotbarFull = fullTen
+        for (_, view, _) in hotbarButtons { view.removeFromSuperview() }
+        hotbarButtons.removeAll()
+
+        let keys = fullTen ? ScumPCKey.hotbarTen : ScumPCKey.hotbarFive
+        for (idx, key) in keys.enumerated() {
+            let slot = UIView()
+            slot.isUserInteractionEnabled = false
+            slot.backgroundColor = UIColor.black.withAlphaComponent(0.38)
+            slot.layer.cornerRadius = 8
+            slot.layer.borderWidth = 1.2
+            slot.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+
+            let lbl = UILabel()
+            lbl.text = idx == 9 ? "0" : "\(idx + 1)"
+            lbl.textAlignment = .center
+            lbl.textColor = UIColor.white.withAlphaComponent(0.92)
+            lbl.font = .monospacedDigitSystemFont(ofSize: 13, weight: .bold)
+            slot.addSubview(lbl)
+
+            addSubview(slot)
+            hotbarButtons.append((key, slot, lbl))
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        syncFromStore()
+    }
+
+    func syncFromStore() {
+        if lastRenderedHotbarFull != store.settings.fullTenSlotHotbar {
+            rebuildHotbar(fullTen: store.settings.fullTenSlotHotbar)
+        }
+
+        let inInventory = store.isInventoryMouseMode
+        let editing = store.isEditingLayout
+        let opacity = CGFloat(store.settings.hudOpacity)
+        let scale = CGFloat(store.settings.buttonScale)
+
+        // Position FPS buttons
+        for (id, node) in buttonNodes {
+            let hiddenBySecondary = !store.settings.showSecondaryLeftButtons && (id == .slowWalk || id == .freeLook || id == .holsterCancel)
+            node.isHidden = inInventory || hiddenBySecondary
+            node.alpha = editing ? 1.0 : opacity
+            node.isEditingMode = editing
+
+            let pos = store.settings.position(for: id)
+            let diameter = id.baseDiameter * scale
+            let cx = bounds.width * CGFloat(pos.x)
+            let cy = bounds.height * CGFloat(pos.y)
+            node.frame = CGRect(x: cx - diameter / 2, y: cy - diameter / 2, width: diameter, height: diameter)
+
+            switch id {
+            case .autoRun: node.isToggledActive = store.autoRunActive
+            case .ads: node.isToggledActive = store.adsToggledOn
+            case .leanLeft: node.isToggledActive = store.leanState == .left
+            case .leanRight: node.isToggledActive = store.leanState == .right
+            case .slowWalk: node.isToggledActive = store.slowWalkActive
+            default: node.isToggledActive = false
+            }
+        }
+
+        // Position ARK-style Bottom-Center Hotbar
+        let slotCount = hotbarButtons.count
+        let slotSize: CGFloat = (slotCount > 5 ? 32 : 38) * min(scale, 1.15)
+        let spacing: CGFloat = slotCount > 5 ? 5 : 7
+        let totalW = CGFloat(slotCount) * slotSize + CGFloat(max(0, slotCount - 1)) * spacing
+        let startX = (bounds.width - totalW) / 2
+        let bottomY = bounds.height - max(safeAreaInsets.bottom, 6) - slotSize - 6
+        for (index, (_, slotView, label)) in hotbarButtons.enumerated() {
+            slotView.isHidden = inInventory || editing
+            slotView.alpha = opacity
+            slotView.frame = CGRect(
+                x: startX + CGFloat(index) * (slotSize + spacing),
+                y: bottomY,
+                width: slotSize,
+                height: slotSize
+            )
+            label.frame = slotView.bounds
+        }
+
+        // Position Floating/Fixed Left Movement Stick
+        let ringSize: CGFloat = 114 * scale
+        let knobSize: CGFloat = 46 * scale
+        if !stickActive {
+            stickOrigin = CGPoint(x: bounds.width * 0.165, y: bounds.height * 0.72)
+            stickBaseRing.frame = CGRect(x: stickOrigin.x - ringSize / 2, y: stickOrigin.y - ringSize / 2, width: ringSize, height: ringSize)
+            stickBaseRing.layer.cornerRadius = ringSize / 2
+            stickKnob.frame = CGRect(x: stickOrigin.x - knobSize / 2, y: stickOrigin.y - knobSize / 2, width: knobSize, height: knobSize)
+            stickKnob.layer.cornerRadius = knobSize / 2
+            stickBaseRing.isHidden = inInventory || editing
+            stickKnob.isHidden = inInventory || editing
+            stickBaseRing.alpha = store.settings.floatingLeftStick ? opacity * 0.42 : opacity * 0.85
+            stickKnob.alpha = store.settings.floatingLeftStick ? opacity * 0.45 : opacity * 0.90
+            stickLockPill.isHidden = true
+        } else {
+            stickBaseRing.isHidden = inInventory
+            stickKnob.isHidden = inInventory
+            stickBaseRing.alpha = min(1.0, opacity + 0.15)
+            stickKnob.alpha = 1.0
+        }
+    }
+
+    // MARK: - Multi-Touch Hit Testing & Routing
+
+    private func hitButton(at point: CGPoint) -> ScumHudButtonID? {
+        // Check in reverse order so top-most visually drawn button wins; small generous hit padding
+        for id in ScumHudButtonID.allCases.reversed() {
+            guard let node = buttonNodes[id], !node.isHidden else { continue }
+            if node.frame.insetBy(dx: -5, dy: -5).contains(point) {
+                return id
+            }
+        }
+        return nil
+    }
+
+    private func hitHotbar(at point: CGPoint) -> (ScumPCKey, UIView)? {
+        for (key, view, _) in hotbarButtons {
+            guard !view.isHidden else { continue }
+            if view.frame.insetBy(dx: -3, dy: -3).contains(point) {
+                return (key, view)
+            }
+        }
+        return nil
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let now = ProcessInfo.processInfo.systemUptime
+
+        // Mode 1: Layout Edit Mode — drag any button to reposition
+        if store.isEditingLayout {
+            for touch in touches {
+                let pt = touch.location(in: self)
+                if let id = hitButton(at: pt) {
+                    roles[ObjectIdentifier(touch)] = .editDrag(id: id)
+                }
+            }
+            return
+        }
+
+        // Mode 2: Inventory / Map Precision Trackpad Mode
+        if store.isInventoryMouseMode {
+            for touch in touches {
+                let pt = touch.location(in: self)
+                trackpadTouches.append(touch)
+                roles[ObjectIdentifier(touch)] = .trackpad(lastPoint: pt, startPoint: pt, startTime: now, moved: false)
+            }
+            if trackpadTouches.count >= 2 {
+                let p0 = trackpadTouches[0].location(in: self)
+                let p1 = trackpadTouches[1].location(in: self)
+                lastTwoFingerMidY = (p0.y + p1.y) / 2
+                twoFingerMoved = false
+                twoFingerStartTime = now
+                twoFingerScrollRemainder = 0
+            }
+            return
+        }
+
+        // Mode 3: FPS Combat / Survival Mode (ARK Mobile Multi-Touch)
+        for touch in touches {
+            let pt = touch.location(in: self)
+            let tid = ObjectIdentifier(touch)
+
+            // 1. Check dedicated action buttons first
+            if let buttonID = hitButton(at: pt) {
+                roles[tid] = .button(id: buttonID, lastPoint: pt)
+                handleButtonDown(buttonID)
+                continue
+            }
+
+            // 2. Check bottom ARK-style hotbar slots
+            if let (key, slotView) = hitHotbar(at: pt) {
+                roles[tid] = .hotbarSlot(key: key)
+                slotView.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.5)
+                store.dispatcher.tapKey(key)
+                continue
+            }
+
+            // 3. Open Left Half = ARK Mobile Floating Movement Joystick (if no joystick touch already active)
+            if pt.x < bounds.width * 0.46 && !stickActive {
+                let origin = store.settings.floatingLeftStick ? pt : CGPoint(x: bounds.width * 0.165, y: bounds.height * 0.72)
+                stickActive = true
+                stickOrigin = origin
+                stickInLockZone = false
+                if store.autoRunActive {
+                    store.setAutoRun(false)
+                }
+                roles[tid] = .joystick(origin: origin)
+                updateJoystickVisual(to: pt)
+                continue
+            }
+
+            // 4. Open Right Half (or second finger anywhere open) = 360° Smooth FPS Look
+            roles[tid] = .look(lastPoint: pt, startPoint: pt, startTime: now, moved: false)
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if store.isInventoryMouseMode {
+            handleInventoryTrackpadMove(touches)
+            return
+        }
+
+        let fpsSens = CGFloat(store.settings.fpsSensitivity)
+        let ySign: CGFloat = store.settings.invertY ? -1 : 1
+
+        for touch in touches {
+            let tid = ObjectIdentifier(touch)
+            guard let role = roles[tid] else { continue }
+            let pt = touch.location(in: self)
+
+            switch role {
+            case .editDrag(let id):
+                let nx = Double(pt.x / max(bounds.width, 1))
+                let ny = Double(pt.y / max(bounds.height, 1))
+                store.updateButtonPosition(id, normalized: ScumNormalizedPoint(x: nx, y: ny))
+
+            case .joystick:
+                updateJoystickVisual(to: pt)
+
+            case .look(let lastPt, let startPt, let startTime, let wasMoved):
+                let dx = (pt.x - lastPt.x) * fpsSens
+                let dy = (pt.y - lastPt.y) * fpsSens * ySign
+                store.dispatcher.moveMouse(dx: dx, dy: dy)
+                let moved = wasMoved || hypot(pt.x - startPt.x, pt.y - startPt.y) > 9
+                roles[tid] = .look(lastPoint: pt, startPoint: startPt, startTime: startTime, moved: moved)
+
+            case .button(let id, let lastPt):
+                if id.allowsDragAim {
+                    let dx = (pt.x - lastPt.x) * fpsSens
+                    let dy = (pt.y - lastPt.y) * fpsSens * ySign
+                    store.dispatcher.moveMouse(dx: dx, dy: dy)
+                    roles[tid] = .button(id: id, lastPoint: pt)
+                }
+
+            case .trackpad, .hotbarSlot:
+                break
+            }
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishTouches(touches, cancelled: false)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        finishTouches(touches, cancelled: true)
+    }
+
+    private func finishTouches(_ touches: Set<UITouch>, cancelled: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+
+        if store.isInventoryMouseMode {
+            handleInventoryTrackpadEnd(touches, cancelled: cancelled, now: now)
+            return
+        }
+
+        for touch in touches {
+            let tid = ObjectIdentifier(touch)
+            guard let role = roles.removeValue(forKey: tid) else { continue }
+
+            switch role {
+            case .joystick:
+                let shouldLockAutoRun = !cancelled && stickInLockZone
+                stickActive = false
+                stickInLockZone = false
+                stickLockPill.isHidden = true
+                store.dispatcher.setJoystickKeys([])
+                if shouldLockAutoRun {
+                    store.setAutoRun(true)
+                }
+                syncFromStore()
+
+            case .button(let id, _):
+                handleButtonUp(id)
+
+            case .look(_, _, let startTime, let moved):
+                if !cancelled && !moved && store.settings.rightTapAttack && (now - startTime) < 0.22 {
+                    store.dispatcher.tapMouse(1)
+                }
+
+            case .hotbarSlot(let key):
+                if let match = hotbarButtons.first(where: { $0.0 == key }) {
+                    match.1.backgroundColor = UIColor.black.withAlphaComponent(0.38)
+                }
+
+            case .editDrag, .trackpad:
+                break
+            }
+        }
+    }
+
+    private func cancelAllActiveTouches() {
+        roles.removeAll()
+        trackpadTouches.removeAll()
+        lastTwoFingerMidY = nil
+        stickActive = false
+        stickInLockZone = false
+        for (_, node) in buttonNodes {
+            node.isHighlightedState = false
+        }
+        store.releaseAllInputs()
+        syncFromStore()
+    }
+
+    // MARK: - ARK Mobile Floating Joystick -> WASD + Auto-Sprint + Lock
+
+    private func updateJoystickVisual(to point: CGPoint) {
+        let scale = CGFloat(store.settings.buttonScale)
+        let ringSize: CGFloat = 114 * scale
+        let radius = ringSize * 0.44
+        let knobSize: CGFloat = 46 * scale
+
+        let rawDx = point.x - stickOrigin.x
+        let rawDy = point.y - stickOrigin.y
+        let dist = hypot(rawDx, rawDy)
+        let clampedDist = min(dist, radius)
+        let angle = atan2(rawDy, rawDx)
+        let knobX = stickOrigin.x + cos(angle) * clampedDist
+        let knobY = stickOrigin.y + sin(angle) * clampedDist
+
+        stickBaseRing.frame = CGRect(x: stickOrigin.x - ringSize / 2, y: stickOrigin.y - ringSize / 2, width: ringSize, height: ringSize)
+        stickBaseRing.layer.cornerRadius = ringSize / 2
+        stickBaseRing.isHidden = false
+        stickBaseRing.alpha = min(1.0, CGFloat(store.settings.hudOpacity) + 0.15)
+
+        stickKnob.frame = CGRect(x: knobX - knobSize / 2, y: knobY - knobSize / 2, width: knobSize, height: knobSize)
+        stickKnob.layer.cornerRadius = knobSize / 2
+        stickKnob.isHidden = false
+        stickKnob.alpha = 1.0
+
+        // Show slide-up Auto-Run Lock target above the joystick when pushing forward
+        let lockW: CGFloat = 86
+        let lockH: CGFloat = 24
+        let lockCenter = CGPoint(x: stickOrigin.x, y: max(56, stickOrigin.y - ringSize * 0.82))
+        stickLockPill.frame = CGRect(x: lockCenter.x - lockW / 2, y: lockCenter.y - lockH / 2, width: lockW, height: lockH)
+
+        let deadzone = radius * 0.18
+        var desiredKeys: Set<ScumPCKey> = []
+
+        if dist > deadzone {
+            let nx = rawDx / max(dist, 1)
+            let ny = rawDy / max(dist, 1)
+            // 8-way directional sectors
+            if ny < -0.35 { desiredKeys.insert(.w) }
+            if ny > 0.35  { desiredKeys.insert(.s) }
+            if nx < -0.35 { desiredKeys.insert(.a) }
+            if nx > 0.35  { desiredKeys.insert(.d) }
+
+            // ARK Mobile Auto-Sprint when pushed near outer edge moving forward
+            let sprinting = desiredKeys.contains(.w) && dist >= radius * 0.78
+            if sprinting {
+                desiredKeys.insert(.shift)
+                stickKnob.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.85)
+            } else {
+                stickKnob.backgroundColor = UIColor.white.withAlphaComponent(0.65)
+            }
+
+            let pushingUp = ny < -0.65 && dist >= radius * 0.65
+            stickLockPill.isHidden = !pushingUp
+            stickInLockZone = pushingUp && (point.y <= lockCenter.y + 22 && abs(point.x - lockCenter.x) <= lockW * 0.75)
+            stickLockPill.backgroundColor = stickInLockZone
+                ? UIColor.systemGreen.withAlphaComponent(0.88)
+                : UIColor.systemGreen.withAlphaComponent(0.32)
+        } else {
+            stickLockPill.isHidden = true
+            stickInLockZone = false
+            stickKnob.backgroundColor = UIColor.white.withAlphaComponent(0.55)
+        }
+
+        store.dispatcher.setJoystickKeys(desiredKeys)
+    }
+
+    // MARK: - Action Button Handlers
+
+    private func handleButtonDown(_ id: ScumHudButtonID) {
+        buttonNodes[id]?.isHighlightedState = true
+        switch id {
+        case .fireLeft, .fireRight:
+            store.dispatcher.pressMouse(1)
+        case .ads:
+            if store.settings.adsToggleMode {
+                store.toggleADSLock()
+            } else {
+                store.dispatcher.pressMouse(3)
+            }
+        case .interact:
+            store.dispatcher.pressKey(.f)
+        case .reload:
+            store.dispatcher.pressKey(.r)
+        case .jump:
+            store.dispatcher.pressKey(.space)
+        case .crouch:
+            store.dispatcher.tapKey(.c)
+        case .prone:
+            store.dispatcher.tapKey(.z)
+        case .leanLeft:
+            if store.settings.leanToggleMode {
+                store.toggleLean(.left)
+            } else {
+                store.dispatcher.pressKey(.q)
+            }
+        case .leanRight:
+            if store.settings.leanToggleMode {
+                store.toggleLean(.right)
+            } else {
+                store.dispatcher.pressKey(.e)
+            }
+        case .autoRun:
+            store.toggleAutoRun()
+        case .freeLook:
+            store.dispatcher.pressKey(.alt)
+        case .speedUp:
+            store.dispatcher.scrollWheel(notches: 2)
+        case .speedDown:
+            store.dispatcher.scrollWheel(notches: -2)
+        case .combatMode:
+            store.dispatcher.tapKey(.v)
+        case .viewToggle:
+            store.dispatcher.tapKey(.enter)
+        case .holsterCancel:
+            store.dispatcher.tapKey(.x)
+        case .slowWalk:
+            store.toggleSlowWalk()
+        }
+    }
+
+    private func handleButtonUp(_ id: ScumHudButtonID) {
+        buttonNodes[id]?.isHighlightedState = false
+        switch id {
+        case .fireLeft, .fireRight:
+            store.dispatcher.releaseMouse(1)
+        case .ads:
+            if !store.settings.adsToggleMode {
+                store.dispatcher.releaseMouse(3)
+            }
+        case .interact:
+            store.dispatcher.releaseKey(.f)
+        case .reload:
+            store.dispatcher.releaseKey(.r)
+        case .jump:
+            store.dispatcher.releaseKey(.space)
+        case .leanLeft:
+            if !store.settings.leanToggleMode {
+                store.dispatcher.releaseKey(.q)
+            }
+        case .leanRight:
+            if !store.settings.leanToggleMode {
+                store.dispatcher.releaseKey(.e)
+            }
+        case .freeLook:
+            store.dispatcher.releaseKey(.alt)
+        default:
+            break
+        }
+    }
+
+    // MARK: - Inventory / Map Precision Trackpad Handlers
+
+    private func handleInventoryTrackpadMove(_ touches: Set<UITouch>) {
+        let mouseSens = CGFloat(store.settings.mouseSensitivity)
+
+        // Two-finger vertical drag -> smooth mouse wheel scroll (inventory / crafting / map zoom)
+        if trackpadTouches.count >= 2 {
+            let p0 = trackpadTouches[0].location(in: self)
+            let p1 = trackpadTouches[1].location(in: self)
+            let midY = (p0.y + p1.y) / 2
+            if let prevY = lastTwoFingerMidY {
+                let dy = midY - prevY
+                if abs(dy) > 3 { twoFingerMoved = true }
+                twoFingerScrollRemainder += dy
+                let stepThreshold: CGFloat = 18
+                while abs(twoFingerScrollRemainder) >= stepThreshold {
+                    let dir = twoFingerScrollRemainder > 0 ? 1 : -1
+                    store.dispatcher.scrollWheel(notches: dir)
+                    twoFingerScrollRemainder -= CGFloat(dir) * stepThreshold
+                }
+            }
+            lastTwoFingerMidY = midY
+            return
+        }
+
+        // Single-finger drag -> precise cursor move
+        for touch in touches {
+            let tid = ObjectIdentifier(touch)
+            guard case .trackpad(let lastPt, let startPt, let startTime, let wasMoved) = roles[tid] else { continue }
+            let pt = touch.location(in: self)
+            let dx = (pt.x - lastPt.x) * mouseSens
+            let dy = (pt.y - lastPt.y) * mouseSens
+            store.dispatcher.moveMouse(dx: dx, dy: dy)
+            let moved = wasMoved || hypot(pt.x - startPt.x, pt.y - startPt.y) > 8
+            roles[tid] = .trackpad(lastPoint: pt, startPoint: startPt, startTime: startTime, moved: moved)
+        }
+    }
+
+    private func handleInventoryTrackpadEnd(_ touches: Set<UITouch>, cancelled: Bool, now: TimeInterval) {
+        let wasTwoFinger = trackpadTouches.count >= 2
+        for touch in touches {
+            let tid = ObjectIdentifier(touch)
+            let role = roles.removeValue(forKey: tid)
+            trackpadTouches.removeAll { $0 === touch }
+
+            if !wasTwoFinger, !cancelled,
+               case .trackpad(_, _, let startTime, let moved) = role,
+               !moved, (now - startTime) < 0.25 {
+                // Single-finger quick tap -> Left Click
+                store.dispatcher.tapMouse(1)
+            }
+        }
+
+        if wasTwoFinger && trackpadTouches.isEmpty {
+            if !cancelled && !twoFingerMoved && (now - twoFingerStartTime) < 0.28 {
+                // Two-finger quick tap -> Right Click (SCUM item context menu)
+                store.dispatcher.tapMouse(3)
+            }
+            lastTwoFingerMidY = nil
+            twoFingerMoved = false
+            twoFingerScrollRemainder = 0
+        }
+    }
+}
+
+// MARK: - Top SwiftUI HUD Overlay, Extra Keys Drawer, Trackpad Dock & Sheets
+
+struct ScumArkTouchHUDLayer: View {
+    @ObservedObject var store: ScumArkHudStore
+    let streamControlsVisible: Bool
+
+    var body: some View {
+        if store.isEnabled && streamControlsVisible {
+            GeometryReader { proxy in
+                ZStack {
+                    // 1. High-frequency UIKit Multi-Touch Canvas
+                    ScumArkTouchSurfaceRepresentable(store: store)
+                        .ignoresSafeArea()
+
+                    // 2. Top Compact Utility Bar + Collapsible Extra Keys Drawer
+                    VStack(spacing: 6) {
+                        topUtilityBar
+                            .padding(.top, max(8, proxy.safeAreaInsets.top + 2))
+
+                        if store.showExtraDrawer && !store.isEditingLayout {
+                            extraKeysDrawer
+                                .transition(.move(edge: .top).combined(with: .opacity))
+                        }
+
+                        if let toast = store.toastText {
+                            Text(toast)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
+                                .background(Color.black.opacity(0.76), in: Capsule())
+                                .overlay(Capsule().stroke(Color.green.opacity(0.55), lineWidth: 1))
+                                .allowsHitTesting(false)
+                        }
+
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                    // 3. Inventory / Map Mode Ergonomic Left Thumb Dock
+                    if store.isInventoryMouseMode && !store.isEditingLayout {
+                        inventoryLeftDock
+                            .padding(.leading, max(12, proxy.safeAreaInsets.leading + 8))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    }
+
+                    // 4. Layout Editing Bottom Control Bar
+                    if store.isEditingLayout {
+                        layoutEditBottomBar
+                            .padding(.bottom, max(14, proxy.safeAreaInsets.bottom + 8))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    }
+
+                    // 5. Vietnamese -> English Quick Chat Modal
+                    if store.showChatSheet {
+                        ScumQuickChatOverlay(store: store)
+                            .zIndex(20)
+                    }
+
+                    // 6. Sensitivity & Control Settings Sheet
+                    if store.showSettingsSheet {
+                        ScumHudSettingsOverlay(store: store)
+                            .zIndex(25)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.16), value: store.showExtraDrawer)
+                .animation(.easeInOut(duration: 0.16), value: store.isInventoryMouseMode)
+                .animation(.easeInOut(duration: 0.16), value: store.isEditingLayout)
+            }
+        }
+    }
+
+    private var topUtilityBar: some View {
+        HStack(spacing: 6) {
+            if store.isInventoryMouseMode {
+                hudPill(title: "Đóng Balo", icon: "xmark.circle.fill", tint: .red) {
+                    store.closeOverlayWithKey(.tab)
+                }
+                hudPill(title: "Đóng Map", icon: "map.fill", tint: .orange) {
+                    store.closeOverlayWithKey(.m)
+                }
+                hudPill(title: "Esc", icon: "escape", tint: .gray) {
+                    store.closeOverlayWithKey(.escape)
+                }
+                hudPill(title: "Về FPS", icon: "scope", tint: .green) {
+                    store.toggleInventoryMouseMode(manual: true)
+                }
+            } else {
+                hudPill(title: "Balo", icon: "backpack.fill", tint: .orange) {
+                    store.triggerInventoryTab()
+                }
+                hudPill(title: "Map", icon: "map.fill", tint: .cyan) {
+                    store.triggerMapToggle()
+                }
+                hudPill(title: "Chuột", icon: "cursorarrow.click", tint: .mint) {
+                    store.toggleInventoryMouseMode(manual: true)
+                }
+                hudPill(title: "Mic", icon: store.micActive ? "mic.fill" : "mic.slash.fill", tint: store.micActive ? .green : .white, highlighted: store.micActive) {
+                    store.toggleMic()
+                }
+                hudPill(title: "Chat", icon: "bubble.left.and.text.bubble.right.fill", tint: .blue) {
+                    store.releaseAllInputs()
+                    store.showChatSheet = true
+                }
+                hudPill(title: "Thêm", icon: store.showExtraDrawer ? "chevron.up" : "bolt.fill", tint: .yellow, highlighted: store.showExtraDrawer) {
+                    store.showExtraDrawer.toggle()
+                }
+                hudPill(title: "", icon: "slider.horizontal.3", tint: .white, highlighted: store.isEditingLayout) {
+                    store.releaseAllInputs()
+                    store.showSettingsSheet = true
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+    }
+
+    private var extraKeysDrawer: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                extraKeyChip("Check đạn", sub: "⇧R", tint: .cyan) {
+                    store.dispatcher.tapCombo(modifier: .shift, key: .r)
+                    store.showToast("Kiểm tra đạn (Shift+R)")
+                }
+                extraKeyChip("Thông kẹt", sub: "⌃R", tint: .orange) {
+                    store.dispatcher.tapCombo(modifier: .ctrl, key: .r)
+                    store.showToast("Thông kẹt đạn (Ctrl+R)")
+                }
+                extraKeyChip("Đèn/Laser", sub: "H", tint: .yellow) {
+                    store.dispatcher.tapKey(.h)
+                }
+                extraKeyChip("Kính đêm", sub: "N", tint: .green) {
+                    store.dispatcher.tapKey(.n)
+                }
+                extraKeyChip("Ném/Thả", sub: "G", tint: .red) {
+                    store.dispatcher.tapKey(.g)
+                }
+                extraKeyChip("Đèn xe", sub: "L", tint: .mint) {
+                    store.dispatcher.tapKey(.l)
+                }
+            }
+
+            HStack(spacing: 6) {
+                extraKeyChip("Zero+", sub: "PgUp", tint: .indigo) {
+                    store.dispatcher.tapKey(.pageUp)
+                }
+                extraKeyChip("Zero-", sub: "PgDn", tint: .indigo) {
+                    store.dispatcher.tapKey(.pageDown)
+                }
+                extraKeyChip("Mở Chat", sub: "T", tint: .blue) {
+                    store.dispatcher.tapKey(.t)
+                }
+                extraKeyChip("Menu", sub: "Esc", tint: .gray) {
+                    store.dispatcher.tapKey(.escape)
+                }
+                extraKeyChip("F1", sub: "", tint: .white) { store.dispatcher.tapKey(.f1) }
+                extraKeyChip("F2", sub: "", tint: .white) { store.dispatcher.tapKey(.f2) }
+                extraKeyChip("F3", sub: "", tint: .white) { store.dispatcher.tapKey(.f3) }
+                extraKeyChip("F4", sub: "", tint: .white) { store.dispatcher.tapKey(.f4) }
+            }
+        }
+        .padding(8)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.20), lineWidth: 1))
+    }
+
+    private var inventoryLeftDock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Vuốt: Di chuột • Chạm 1 ngón: Trái\nChạm 2 ngón: Phải • Vuốt 2 ngón: Cuộn")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+
+            // Hold-to-Drag button using UIKit multi-touch so left thumb holds LMB while right thumb drags items
+            ZStack {
+                Text(store.dragDropHolding ? "✋ ĐANG GIỮ KÉO ĐỒ" : "✋ Giữ Kéo Đồ")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 132, height: 46)
+                    .background(store.dragDropHolding ? Color.orange.opacity(0.85) : Color.orange.opacity(0.38), in: RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.orange, lineWidth: 1.5))
+
+                ScumHoldTouchOverlay { holding in
+                    store.setDragDropHold(holding)
+                }
+                .frame(width: 132, height: 46)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    store.dispatcher.tapMouse(1)
+                } label: {
+                    Text("🖱 Trái")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 62, height: 38)
+                        .background(Color.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    store.dispatcher.tapMouse(3)
+                } label: {
+                    Text("🖱 Phải")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 62, height: 38)
+                        .background(Color.blue.opacity(0.45), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.cyan.opacity(0.75), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 8) {
+                ZStack {
+                    Text("⬆ Cuộn")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 62, height: 36)
+                        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.25), lineWidth: 1))
+                    ScumHoldTouchOverlay { holding in
+                        if holding && store.isInventoryMouseMode {
+                            store.startContinuousScroll(notches: 2)
+                        } else {
+                            store.stopContinuousScroll()
+                        }
+                    }
+                    .frame(width: 62, height: 36)
+                }
+
+                ZStack {
+                    Text("⬇ Cuộn")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 62, height: 36)
+                        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.25), lineWidth: 1))
+                    ScumHoldTouchOverlay { holding in
+                        if holding && store.isInventoryMouseMode {
+                            store.startContinuousScroll(notches: -2)
+                        } else {
+                            store.stopContinuousScroll()
+                        }
+                    }
+                    .frame(width: 62, height: 36)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button { store.toggleInvShift() } label: {
+                    Text("Shift")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 62, height: 30)
+                        .background(store.invShiftActive ? Color.green.opacity(0.6) : Color.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.25), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                Button { store.toggleInvCtrl() } label: {
+                    Text("Ctrl")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 62, height: 30)
+                        .background(store.invCtrlActive ? Color.green.opacity(0.6) : Color.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.25), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var layoutEditBottomBar: some View {
+        HStack(spacing: 12) {
+            Text("Kéo từng nút tới vị trí mong muốn")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+
+            Button("Đặt lại") {
+                store.resetLayoutPositions()
+            }
+            .font(.caption.weight(.bold))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Color.orange.opacity(0.75), in: Capsule())
+            .foregroundStyle(.white)
+
+            Button("Lưu & Xong") {
+                store.isEditingLayout = false
+                store.saveSettings()
+                store.showToast("Đã lưu bố cục nút")
+            }
+            .font(.caption.weight(.bold))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color.green.opacity(0.85), in: Capsule())
+            .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.cyan.opacity(0.8), lineWidth: 1.5))
+    }
+
+    private func hudPill(title: String, icon: String, tint: Color, highlighted: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .bold))
+                if !title.isEmpty {
+                    Text(title)
+                        .font(.system(size: 11, weight: .bold))
+                }
+            }
+            .foregroundStyle(highlighted ? .black : .white)
+            .padding(.horizontal, title.isEmpty ? 8 : 9)
+            .padding(.vertical, 6)
+            .background(highlighted ? tint : tint.opacity(0.24), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func extraKeyChip(_ label: String, sub: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 1) {
+                Text(label)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                if !sub.isEmpty {
+                    Text(sub)
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Color.black.opacity(0.52), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(tint.opacity(0.45), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Vietnamese -> English Quick Chat Modal
+
+private struct ScumQuickChatOverlay: View {
+    @ObservedObject var store: ScumArkHudStore
+    @State private var draft = ""
+    @State private var autoTranslate = true
+    @State private var sending = false
+
+    private let quickPhrases: [(String, String)] = [
+        ("Thân thiện!", "Friendly! Don't shoot!"),
+        ("Địch gần đây", "Enemy nearby!"),
+        ("Cứu tôi!", "Help me!"),
+        ("Đợi tôi", "Wait for me!"),
+        ("Cần đồ ăn/nước", "Need food and water"),
+        ("Đi loot thôi", "Let's loot here")
+    ]
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.45)
+                .ignoresSafeArea()
+                .onTapGesture { store.showChatSheet = false }
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Chat SCUM (Việt → Anh)", systemImage: "bubble.left.and.text.bubble.right.fill")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Toggle("Dịch sang EN", isOn: $autoTranslate)
+                        .labelsHidden()
+                        .tint(.green)
+                    Text("Dịch EN")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                    Button {
+                        store.showChatSheet = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.white.opacity(0.7))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(quickPhrases, id: \.0) { item in
+                            Button(item.0) {
+                                store.dispatcher.sendChatMessage(item.1)
+                                store.showToast("Đã gửi: \(item.1)")
+                                store.showChatSheet = false
+                            }
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.white)
+                        }
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Nhập tiếng Việt để gửi vào game...", text: $draft)
+                        .textFieldStyle(.roundedBorder)
+                        .submitLabel(.send)
+                        .onSubmit { sendDraft() }
+
+                    Button {
+                        sendDraft()
+                    } label: {
+                        if sending {
+                            ProgressView().tint(.white)
+                        } else {
+                            Text("Gửi")
+                                .font(.subheadline.weight(.bold))
+                        }
+                    }
+                    .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(Color.green, in: RoundedRectangle(cornerRadius: 10))
+                    .foregroundStyle(.white)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: 480)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func sendDraft() {
+        let raw = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, !sending else { return }
+        sending = true
+        Task {
+            let finalMsg = autoTranslate ? await store.translateVietnameseToEnglish(raw) : raw
+            await MainActor.run {
+                store.dispatcher.sendChatMessage(finalMsg)
+                store.showToast("Đã gửi: \(finalMsg)")
+                sending = false
+                draft = ""
+                store.showChatSheet = false
+            }
+        }
+    }
+}
+
+// MARK: - HUD Settings & Layout Config Sheet
+
+private struct ScumHudSettingsOverlay: View {
+    @ObservedObject var store: ScumArkHudStore
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.45)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    store.saveSettings()
+                    store.showSettingsSheet = false
+                }
+
+            VStack(spacing: 12) {
+                HStack {
+                    Label("Cài đặt SCUM ARK HUD", systemImage: "gamecontroller.fill")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button("Xong") {
+                        store.saveSettings()
+                        store.showSettingsSheet = false
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.green)
+                }
+
+                ScrollView {
+                    VStack(spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button {
+                                store.showSettingsSheet = false
+                                store.isInventoryMouseMode = false
+                                store.showExtraDrawer = false
+                                store.isEditingLayout = true
+                            } label: {
+                                Label("Kéo sửa vị trí nút", systemImage: "hand.draw.fill")
+                                    .font(.caption.weight(.bold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(Color.cyan.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                store.resetLayoutPositions()
+                            } label: {
+                                Label("Đặt lại mặc định", systemImage: "arrow.counterclockwise")
+                                    .font(.caption.weight(.bold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .background(Color.orange.opacity(0.28), in: RoundedRectangle(cornerRadius: 10))
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        sliderRow("Độ nhạy xoay FPS", value: $store.settings.fpsSensitivity, range: 0.4...3.2, format: "%.2fx")
+                        sliderRow("Độ nhạy chuột Balo", value: $store.settings.mouseSensitivity, range: 0.4...2.8, format: "%.2fx")
+                        sliderRow("Kích thước nút", value: $store.settings.buttonScale, range: 0.75...1.30, format: "%.0f%%", multiplier: 100)
+                        sliderRow("Độ rõ nút (Opacity)", value: $store.settings.hudOpacity, range: 0.25...1.0, format: "%.0f%%", multiplier: 100)
+
+                        Toggle("Joystick nổi kiểu ARK (chạm đâu chạy đó bên trái)", isOn: $store.settings.floatingLeftStick)
+                        Toggle("Chạm nhanh nửa phải để đánh / bắn (kiểu ARK)", isOn: $store.settings.rightTapAttack)
+                        Toggle("Ngắm (ADS) dạng bật/tắt 1 chạm (thay vì giữ)", isOn: $store.settings.adsToggleMode)
+                        Toggle("Nghiêng Q/E dạng bật/tắt 1 chạm", isOn: $store.settings.leanToggleMode)
+                        Toggle("Tự chuyển sang Chuột khi mở Balo / Map", isOn: $store.settings.autoMouseOnTab)
+                        Toggle("Hiện đủ 10 ô Hotbar (1–0 thay vì 1–5)", isOn: $store.settings.fullTenSlotHotbar)
+                        Toggle("Hiện thêm nút phụ (Ctrl / Alt / X)", isOn: $store.settings.showSecondaryLeftButtons)
+                        Toggle("Đảo trục dọc camera (Invert Y)", isOn: $store.settings.invertY)
+                    }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.white)
+                    .tint(.green)
+                }
+                .frame(maxHeight: 290)
+            }
+            .padding(16)
+            .frame(maxWidth: 480)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
+            .padding(.horizontal, 16)
+        }
+        .onChangeCompat(of: store.settings) { _ in
+            store.saveSettings()
+        }
+    }
+
+    private func sliderRow(
+        _ title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        format: String,
+        multiplier: Double = 1.0
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(String(format: format, value.wrappedValue * multiplier))
+                    .monospacedDigit()
+                    .foregroundStyle(.green)
+            }
+            Slider(value: value, in: range)
+                .tint(.green)
+        }
+    }
+}
+
+/// Pure UIKit press-and-hold surface that participates cleanly in simultaneous multi-touch
+/// alongside the trackpad canvas and always releases on interruption or view teardown.
+private struct ScumHoldTouchOverlay: UIViewRepresentable {
+    let onStateChanged: (Bool) -> Void
+
+    func makeUIView(context: Context) -> ScumHoldTouchView {
+        let view = ScumHoldTouchView()
+        view.onStateChanged = onStateChanged
+        return view
+    }
+
+    func updateUIView(_ uiView: ScumHoldTouchView, context: Context) {
+        uiView.onStateChanged = onStateChanged
+    }
+
+    static func dismantleUIView(_ uiView: ScumHoldTouchView, coordinator: ()) {
+        uiView.releaseIfHeld()
+    }
+}
+
+private final class ScumHoldTouchView: UIView {
+    var onStateChanged: (Bool) -> Void = { _ in }
+    private var activeTouch: UITouch?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = true
+        isExclusiveTouch = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func releaseIfHeld() {
+        if activeTouch != nil {
+            activeTouch = nil
+            onStateChanged(false)
+        }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard activeTouch == nil, let touch = touches.first else { return }
+        activeTouch = touch
+        onStateChanged(true)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let activeTouch, touches.contains(activeTouch) {
+            self.activeTouch = nil
+            onStateChanged(false)
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let activeTouch, touches.contains(activeTouch) {
+            self.activeTouch = nil
+            onStateChanged(false)
+        }
+    }
+}
+
+#endif

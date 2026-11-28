@@ -1,0 +1,58 @@
+name: Build OpenNOW SCUM iOS IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode available on runner
+        run: |
+          ls -d /Applications/Xcode*.app
+          NEWEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Selecting: $NEWEST_XCODE"
+          sudo xcode-select -s "$NEWEST_XCODE/Contents/Developer"
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Prepare vendored native libraries (OpenSSL + usrsctp)
+        run: |
+          python3 ios/OpenNOWiOS/BuildScripts/prepare-native-libraries.py
+
+      - name: Build unsigned OpenNOW SCUM iOS app (arm64)
+        run: |
+          xcodebuild build \
+            -project ios/OpenNOWiOS/OpenNOWiOS.xcodeproj \
+            -scheme OpenNOWiOS \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Package OpenNOW-SCUM-iOS.ipa
+        run: |
+          APP_PATH="DerivedData/Build/Products/Release-iphoneos/OpenNOWiOS.app"
+          test -d "$APP_PATH"
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/OpenNOWiOS.app
+          # Strip unsigned widget PlugIns if present so free-Apple-ID sideloading (Sideloadly/AltStore) avoids extra App ID limits
+          rm -rf Payload/OpenNOWiOS.app/PlugIns
+          zip -qry OpenNOW-SCUM-iOS.ipa Payload
+          ls -lh OpenNOW-SCUM-iOS.ipa
+
+      - name: Upload OpenNOW-SCUM-iOS.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenNOW-SCUM-iOS-IPA
+          path: OpenNOW-SCUM-iOS.ipa
+          retention-days: 30
