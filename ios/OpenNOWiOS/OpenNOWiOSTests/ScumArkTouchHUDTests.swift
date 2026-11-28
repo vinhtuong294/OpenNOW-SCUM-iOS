@@ -344,6 +344,17 @@ final class ScumArkTouchHUDTests: XCTestCase {
         let outDir = URL(fileURLWithPath: "/tmp/scum-hud-screenshots", isDirectory: true)
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
 
+        // Reuse ONE UIWindow across all scenarios (same pattern as OpenNOWiOSParityTests)
+        // so CoreAnimation never deadlocks on rapid window teardown in iOS 26 Simulator.
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKeyAndVisible()
+        }
+
         func renderScenario(
             filename: String,
             size: CGSize,
@@ -367,15 +378,12 @@ final class ScumArkTouchHUDTests: XCTestCase {
                     startPoint: .top,
                     endPoint: .bottom
                 )
+                .ignoresSafeArea()
 
-                // Simulated SCUM HUD markers & center crosshair
-                VStack {
-                    Spacer()
-                    Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .light))
-                        .foregroundStyle(.white.opacity(0.65))
-                    Spacer()
-                }
+                // Simulated SCUM HUD center crosshair
+                Image(systemName: "plus")
+                    .font(.system(size: 16, weight: .light))
+                    .foregroundStyle(.white.opacity(0.65))
 
                 // Simulated Dynamic Island indicator pill on the inset edge
                 if safeInsets.left > 0 {
@@ -408,9 +416,6 @@ final class ScumArkTouchHUDTests: XCTestCase {
             .frame(width: size.width, height: size.height)
             .clipped()
 
-            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-            let previousKeyWindow = scene.windows.first(where: \.isKeyWindow)
-            let window = UIWindow(windowScene: scene)
             let host = UIHostingController(rootView: sceneView)
             host.additionalSafeAreaInsets = safeInsets
             host.view.backgroundColor = .black
@@ -426,7 +431,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
             window.makeKeyAndVisible()
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
-            try await Task.sleep(nanoseconds: 300_000_000)
+            try await Task.sleep(nanoseconds: 180_000_000)
             host.view.layoutIfNeeded()
 
             let format = UIGraphicsImageRendererFormat()
@@ -434,9 +439,6 @@ final class ScumArkTouchHUDTests: XCTestCase {
             let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
                 host.view.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
             }
-            window.isHidden = true
-            window.rootViewController = nil
-            previousKeyWindow?.makeKeyAndVisible()
 
             let pngData = try XCTUnwrap(image.pngData())
             let fileURL = outDir.appendingPathComponent(filename)

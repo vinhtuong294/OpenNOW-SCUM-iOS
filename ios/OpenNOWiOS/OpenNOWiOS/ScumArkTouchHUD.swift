@@ -250,27 +250,27 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
 
     var defaultPosition: ScumNormalizedPoint {
         switch self {
-        // Left side (ARK / PUBG ergonomic layout)
-        case .fireLeft:      return .init(x: 0.11, y: 0.34)
-        case .autoRun:       return .init(x: 0.06, y: 0.50)
-        case .freeLook:      return .init(x: 0.21, y: 0.43)
-        case .speedUp:       return .init(x: 0.055, y: 0.64)
-        case .speedDown:     return .init(x: 0.055, y: 0.78)
-        case .leanLeft:      return .init(x: 0.21, y: 0.28)
-        case .leanRight:     return .init(x: 0.28, y: 0.28)
-        case .slowWalk:      return .init(x: 0.14, y: 0.50)
+        // Left side (ARK / PUBG ergonomic layout, clear of Dynamic Island & curved corners)
+        case .fireLeft:      return .init(x: 0.135, y: 0.34)
+        case .autoRun:       return .init(x: 0.065, y: 0.50)
+        case .freeLook:      return .init(x: 0.235, y: 0.44)
+        case .speedUp:       return .init(x: 0.065, y: 0.65)
+        case .speedDown:     return .init(x: 0.065, y: 0.80)
+        case .leanLeft:      return .init(x: 0.235, y: 0.28)
+        case .leanRight:     return .init(x: 0.310, y: 0.28)
+        case .slowWalk:      return .init(x: 0.155, y: 0.50)
 
         // Right side (ARK Mobile curved thumb cluster)
-        case .fireRight:     return .init(x: 0.86, y: 0.67)
-        case .ads:           return .init(x: 0.93, y: 0.47)
-        case .interact:      return .init(x: 0.75, y: 0.55)
-        case .reload:        return .init(x: 0.77, y: 0.39)
-        case .combatMode:    return .init(x: 0.86, y: 0.32)
-        case .viewToggle:    return .init(x: 0.94, y: 0.31)
-        case .jump:          return .init(x: 0.92, y: 0.85)
-        case .crouch:        return .init(x: 0.77, y: 0.85)
-        case .prone:         return .init(x: 0.68, y: 0.85)
-        case .holsterCancel: return .init(x: 0.68, y: 0.69)
+        case .fireRight:     return .init(x: 0.855, y: 0.67)
+        case .ads:           return .init(x: 0.930, y: 0.47)
+        case .interact:      return .init(x: 0.745, y: 0.55)
+        case .reload:        return .init(x: 0.770, y: 0.39)
+        case .combatMode:    return .init(x: 0.855, y: 0.32)
+        case .viewToggle:    return .init(x: 0.935, y: 0.31)
+        case .jump:          return .init(x: 0.920, y: 0.85)
+        case .crouch:        return .init(x: 0.775, y: 0.85)
+        case .prone:         return .init(x: 0.685, y: 0.85)
+        case .holsterCancel: return .init(x: 0.685, y: 0.69)
         }
     }
 
@@ -749,13 +749,26 @@ final class ScumArkHudStore: ObservableObject {
 
 private struct ScumArkTouchSurfaceRepresentable: UIViewRepresentable {
     @ObservedObject var store: ScumArkHudStore
+    let safeInsets: EdgeInsets
 
     func makeUIView(context: Context) -> ScumArkTouchCanvasView {
         let view = ScumArkTouchCanvasView(store: store)
+        view.hostSafeAreaInsets = UIEdgeInsets(
+            top: safeInsets.top,
+            left: safeInsets.leading,
+            bottom: safeInsets.bottom,
+            right: safeInsets.trailing
+        )
         return view
     }
 
     func updateUIView(_ uiView: ScumArkTouchCanvasView, context: Context) {
+        uiView.hostSafeAreaInsets = UIEdgeInsets(
+            top: safeInsets.top,
+            left: safeInsets.leading,
+            bottom: safeInsets.bottom,
+            right: safeInsets.trailing
+        )
         uiView.syncFromStore()
     }
 
@@ -882,6 +895,17 @@ final class ScumArkTouchCanvasView: UIView {
     private var lastBoundsSize: CGSize = .zero
     private var lastSafeInsets: UIEdgeInsets = .zero
 
+    /// Safe area insets forwarded from SwiftUI's GeometryReader so `.ignoresSafeArea()` on the
+    /// full-screen canvas never drops hardware Dynamic Island / Notch insets.
+    var hostSafeAreaInsets: UIEdgeInsets = .zero {
+        didSet {
+            if hostSafeAreaInsets != oldValue {
+                if !roles.isEmpty { cancelAllActiveTouches() }
+                syncFromStore()
+            }
+        }
+    }
+
     /// Optional override used only by automated Simulator layout tests to simulate Dynamic Island insets.
     var testOverrideSafeAreaInsets: UIEdgeInsets? {
         didSet { syncFromStore() }
@@ -920,12 +944,23 @@ final class ScumArkTouchCanvasView: UIView {
     func simulateButtonUp(_ id: ScumHudButtonID) { handleButtonUp(id) }
 
     private var safeLayoutRect: CGRect {
-        let activeInsets = testOverrideSafeAreaInsets ?? safeAreaInsets
+        let effective: UIEdgeInsets
+        if let override = testOverrideSafeAreaInsets {
+            effective = override
+        } else {
+            let winInsets = window?.safeAreaInsets ?? .zero
+            effective = UIEdgeInsets(
+                top: max(hostSafeAreaInsets.top, safeAreaInsets.top, winInsets.top),
+                left: max(hostSafeAreaInsets.left, safeAreaInsets.left, winInsets.left),
+                bottom: max(hostSafeAreaInsets.bottom, safeAreaInsets.bottom, winInsets.bottom),
+                right: max(hostSafeAreaInsets.right, safeAreaInsets.right, winInsets.right)
+            )
+        }
         let insets = UIEdgeInsets(
-            top: max(activeInsets.top, 4),
-            left: max(activeInsets.left, 8),
-            bottom: max(activeInsets.bottom, 6),
-            right: max(activeInsets.right, 8)
+            top: max(effective.top, 4),
+            left: max(effective.left, 8),
+            bottom: max(effective.bottom, 6),
+            right: max(effective.right, 8)
         )
         let insetRect = bounds.inset(by: insets)
         return (insetRect.width > 40 && insetRect.height > 40) ? insetRect : bounds
@@ -1065,9 +1100,13 @@ final class ScumArkTouchCanvasView: UIView {
 
             let pos = store.settings.position(for: id)
             let diameter = id.baseDiameter * scale
-            let cx = safeRect.minX + safeRect.width * CGFloat(pos.x)
-            let cy = safeRect.minY + safeRect.height * CGFloat(pos.y)
-            node.frame = CGRect(x: cx - diameter / 2, y: cy - diameter / 2, width: diameter, height: diameter)
+            let radius = diameter / 2
+            let rawCx = safeRect.minX + safeRect.width * CGFloat(pos.x)
+            let rawCy = safeRect.minY + safeRect.height * CGFloat(pos.y)
+            // Keep full circular button strictly inside safeRect so Dynamic Island / Notch never clips it
+            let cx = min(max(rawCx, safeRect.minX + radius + 2), safeRect.maxX - radius - 2)
+            let cy = min(max(rawCy, safeRect.minY + radius + 2), safeRect.maxY - radius - 2)
+            node.frame = CGRect(x: cx - radius, y: cy - radius, width: diameter, height: diameter)
 
             switch id {
             case .autoRun: node.isToggledActive = store.autoRunActive
@@ -1102,7 +1141,7 @@ final class ScumArkTouchCanvasView: UIView {
         let ringSize: CGFloat = 114 * scale
         let knobSize: CGFloat = 46 * scale
         if !stickActive {
-            stickOrigin = CGPoint(x: safeRect.minX + safeRect.width * 0.165, y: safeRect.minY + safeRect.height * 0.72)
+            stickOrigin = CGPoint(x: safeRect.minX + safeRect.width * 0.195, y: safeRect.minY + safeRect.height * 0.72)
             stickBaseRing.frame = CGRect(x: stickOrigin.x - ringSize / 2, y: stickOrigin.y - ringSize / 2, width: ringSize, height: ringSize)
             stickBaseRing.layer.cornerRadius = ringSize / 2
             stickKnob.frame = CGRect(x: stickOrigin.x - knobSize / 2, y: stickOrigin.y - knobSize / 2, width: knobSize, height: knobSize)
@@ -1200,7 +1239,7 @@ final class ScumArkTouchCanvasView: UIView {
                 let safeRect = safeLayoutRect
                 let origin = store.settings.floatingLeftStick
                     ? pt
-                    : CGPoint(x: safeRect.minX + safeRect.width * 0.165, y: safeRect.minY + safeRect.height * 0.72)
+                    : CGPoint(x: safeRect.minX + safeRect.width * 0.195, y: safeRect.minY + safeRect.height * 0.72)
                 stickActive = true
                 stickOrigin = origin
                 stickInLockZone = false
@@ -1555,8 +1594,8 @@ struct ScumArkTouchHUDLayer: View {
         if store.isEnabled && streamControlsVisible {
             GeometryReader { proxy in
                 ZStack {
-                    // 1. High-frequency UIKit Multi-Touch Canvas
-                    ScumArkTouchSurfaceRepresentable(store: store)
+                    // 1. High-frequency UIKit Multi-Touch Canvas (receives true safeAreaInsets from proxy)
+                    ScumArkTouchSurfaceRepresentable(store: store, safeInsets: proxy.safeAreaInsets)
                         .ignoresSafeArea()
 
                     // 2. Top Compact Utility Bar + Collapsible Extra Keys Drawer
