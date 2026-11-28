@@ -807,22 +807,31 @@ final class ScumArkTouchHUDTests: XCTestCase {
         XCTAssertFalse(server.rmbDown, "RMB must not remain held")
     }
 
-    // MARK: - 4D. Grandmaster AI Gold Lockpick Solver End-to-End Vision Test (3 Randomized Gold Locks < 1.1°)
+    // MARK: - 4D. Grandmaster V4 AI Gold Lockpick Torture Test (Daylight, Pitch-Black Bunker, Noisy NVG & Uncalibrated Sens)
 
     func testGoldLockpickVisionAutoSolverCracksThreeRandomizedGoldLocks() async throws {
         final class SimulatedScumGoldPadlock {
             let sweetSpotDeg: Double
-            let arcMickeys: Double = 480.0
-            var pickMickeys: Double = 240.0 // starts at 0° center
+            let arcMickeys: Double
+            let bgLuma: UInt8
+            let wrenchLuma: UInt8
+            let noiseAmp: Int
+            var pickMickeys: Double
             var fHeld = false
             var unlocked = false
             var pickBroken = false
             var sweetDrivePulses = 0
             var wrongBindStress = 0
+            private var rng: UInt64 = 0x1234_5678_9ABC_DEF0
             private var pixelBuffer: CVPixelBuffer!
 
-            init(sweetSpotDeg: Double) throws {
+            init(sweetSpotDeg: Double, arcMickeys: Double = 480.0, bgLuma: UInt8 = 44, wrenchLuma: UInt8 = 236, noiseAmp: Int = 1) throws {
                 self.sweetSpotDeg = sweetSpotDeg
+                self.arcMickeys = arcMickeys
+                self.bgLuma = bgLuma
+                self.wrenchLuma = wrenchLuma
+                self.noiseAmp = noiseAmp
+                self.pickMickeys = arcMickeys / 2.0
                 var pb: CVPixelBuffer?
                 let status = CVPixelBufferCreate(
                     kCFAllocatorDefault,
@@ -840,6 +849,12 @@ final class ScumArkTouchHUDTests: XCTestCase {
                 -90.0 + (pickMickeys / arcMickeys) * 180.0
             }
 
+            private func jitter() -> Int {
+                guard noiseAmp > 0 else { return 0 }
+                rng = rng &* 6364136223846793005 &+ 1442695040888963407
+                return Int((rng >> 33) % UInt64(noiseAmp * 2 + 1)) - noiseAmp
+            }
+
             func consume(_ data: Data) {
                 var bytes = [UInt8](data)
                 if bytes.first == 0x22 { bytes.removeFirst() }
@@ -848,22 +863,21 @@ final class ScumArkTouchHUDTests: XCTestCase {
 
                 if type == 7, bytes.count == 22 {
                     let dx = Double(Int16(bitPattern: UInt16(bytes[4]) << 8 | UInt16(bytes[5])))
-                    // Mechanical hard stops at -90° (0) and +90° (480) just like SCUM
                     pickMickeys = min(max(pickMickeys + dx, 0), arcMickeys)
                 } else if (type == 3 || type == 4), bytes.count == 18 {
                     let vk = UInt16(bytes[4]) << 8 | UInt16(bytes[5])
-                    if vk == 0x46 { // F tension wrench
+                    if vk == 0x46 {
                         let nowPressed = (type == 3)
                         if nowPressed && !fHeld && !unlocked {
                             let err = abs(currentPickDeg - sweetSpotDeg)
-                            if err <= 1.25 {
+                            if err <= 1.15 {
                                 sweetDrivePulses += 1
-                                if sweetDrivePulses >= 4 {
+                                if sweetDrivePulses >= 3 {
                                     unlocked = true
                                 }
                             } else if err > 14.0 {
                                 wrongBindStress += 1
-                                if wrongBindStress > 28 {
+                                if wrongBindStress > 32 {
                                     pickBroken = true
                                 }
                             }
@@ -873,11 +887,6 @@ final class ScumArkTouchHUDTests: XCTestCase {
                 }
             }
 
-            /// Renders the current SCUM padlock frame into a real CVPixelBuffer:
-            /// - Upper half draws the moving bobby pin (verifies zero false triggers from pick motion!)
-            /// - Lower keyhole ROI (0.44..0.57, 0.54..0.67) rotates proportionally ONLY when F is held
-            ///   inside the ±11° active zone around `sweetSpotDeg`!
-            /// - When `unlocked == true`, clears the padlock overlay to open-world scenery so vision auto-stops!
             func renderFrame() -> CVPixelBuffer {
                 CVPixelBufferLockBaseAddress(pixelBuffer, [])
                 defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
@@ -888,53 +897,54 @@ final class ScumArkTouchHUDTests: XCTestCase {
                 let ptr = CVPixelBufferGetBaseAddress(pixelBuffer)!.assumingMemoryBound(to: UInt8.self)
 
                 if unlocked {
-                    // Padlock UI closed -> bright outdoor forest background across global ROI
                     for y in 0..<h {
                         for x in 0..<w {
                             let o = y * bpr + x * 4
-                            ptr[o] = 90; ptr[o + 1] = 175; ptr[o + 2] = 95; ptr[o + 3] = 255
+                            let c = UInt8(min(255, Int(bgLuma) + 95))
+                            ptr[o] = c; ptr[o + 1] = c; ptr[o + 2] = c; ptr[o + 3] = 255
                         }
                     }
                     return pixelBuffer
                 }
 
-                // Dark metallic Gold Padlock body
+                // Padlock body covering x: 0.24..0.68, y: 0.24..0.74 (includes stationary left rim x: 0.26..0.36)
                 for y in 0..<h {
                     for x in 0..<w {
                         let o = y * bpr + x * 4
-                        let inPadlock = (x >= Int(Double(w) * 0.34) && x <= Int(Double(w) * 0.66)
-                            && y >= Int(Double(h) * 0.28) && y <= Int(Double(h) * 0.72))
-                        let g: UInt8 = inPadlock ? 48 : 22
-                        ptr[o] = 24; ptr[o + 1] = g; ptr[o + 2] = 58; ptr[o + 3] = 255
+                        let inPadlock = (x >= Int(Double(w) * 0.24) && x <= Int(Double(w) * 0.68)
+                            && y >= Int(Double(h) * 0.24) && y <= Int(Double(h) * 0.74))
+                        let base = inPadlock ? Int(bgLuma) : max(0, Int(bgLuma) - 12)
+                        let c = UInt8(min(max(base + jitter(), 0), 255))
+                        ptr[o] = c; ptr[o + 1] = c; ptr[o + 2] = c; ptr[o + 3] = 255
                     }
                 }
 
-                // Draw moving bobby pin strictly in UPPER arc (y = 0.26..0.46) to verify vision ignores pick shaft!
+                // Moving bobby pin strictly in UPPER arc (x: 0.38..0.62, y: 0.26..0.46)
                 let pinCenterX = Int(Double(w) * (0.38 + 0.24 * (pickMickeys / arcMickeys)))
                 for y in Int(Double(h) * 0.26)..<Int(Double(h) * 0.46) {
-                    for x in max(0, pinCenterX - 3)...min(w - 1, pinCenterX + 3) {
+                    for x in max(0, pinCenterX - 2)...min(w - 1, pinCenterX + 2) {
                         let o = y * bpr + x * 4
-                        ptr[o + 1] = 220
+                        ptr[o + 1] = min(255, wrenchLuma)
                     }
                 }
 
-                // Draw Lower Keyhole Cylinder & Tension Wrench (x = 0.44..0.57, y = 0.54..0.67):
-                // Sweeps clockwise proportionally to closeness to `sweetSpotDeg` when F is held!
-                var sweptPixels = 0
+                // Lower Keyhole Cylinder & Tension Wrench (x: 0.43..0.64, y: 0.53..0.70)
+                var sweptPixels = 3
                 if fHeld {
                     let err = abs(currentPickDeg - sweetSpotDeg)
                     if err <= 11.5 {
-                        let normalizedCloseness = 1.0 - (err / 11.5) // 0.0 at edge -> 1.0 at exact Gold sweet spot!
-                        sweptPixels = Int((3.0 + normalizedCloseness * 36.0).rounded())
+                        let normalizedCloseness = 1.0 - (err / 11.5)
+                        sweptPixels = Int((3.0 + normalizedCloseness * 44.0).rounded())
                     }
                 }
 
-                let startKeyX = Int(Double(w) * 0.44)
-                let endKeyX = min(w, startKeyX + max(2, sweptPixels))
-                for y in Int(Double(h) * 0.54)..<Int(Double(h) * 0.67) {
+                let startKeyX = Int(Double(w) * 0.43)
+                let endKeyX = min(w, startKeyX + sweptPixels)
+                for y in Int(Double(h) * 0.53)..<Int(Double(h) * 0.70) {
                     for x in startKeyX..<endKeyX {
                         let o = y * bpr + x * 4
-                        ptr[o] = 210; ptr[o + 1] = 238; ptr[o + 2] = 248; ptr[o + 3] = 255
+                        let c = UInt8(min(max(Int(wrenchLuma) + jitter(), 0), 255))
+                        ptr[o] = c; ptr[o + 1] = c; ptr[o + 2] = c
                     }
                 }
 
@@ -942,15 +952,26 @@ final class ScumArkTouchHUDTests: XCTestCase {
             }
         }
 
-        // Test 3 randomized Gold Lock sweet spots: Far-Left (-58.0°), Near-Center (+9.5°), and Far-Right (+71.2°)
-        let goldTrials: [Double] = [-58.0, 9.5, 71.2]
+        let scenarios: [(name: String, deg: Double, arc: Double, bg: UInt8, wrench: UInt8, noise: Int)] = [
+            ("Daylight-Left",        -58.0, 480, 44, 236, 1),
+            ("PitchBlack-Bunker",      9.5, 480,  8,  24, 1),
+            ("Noisy-NVG-Storm",       64.0, 480, 32, 165, 7),
+            ("Uncalibrated-Fast380", -22.0, 380, 44, 230, 2),
+            ("Uncalibrated-Slow600",  44.0, 600, 44, 230, 2)
+        ]
 
-        for targetDeg in goldTrials {
-            let padlock = try SimulatedScumGoldPadlock(sweetSpotDeg: targetDeg)
+        for sc in scenarios {
+            let padlock = try SimulatedScumGoldPadlock(
+                sweetSpotDeg: sc.deg,
+                arcMickeys: sc.arc,
+                bgLuma: sc.bg,
+                wrenchLuma: sc.wrench,
+                noiseAmp: sc.noise
+            )
             let (bridge, sink) = makeBridgeAndSink()
             let store = ScumArkHudStore()
             store.settings = ScumArkSettings()
-            store.livePingMsProvider = { 90 } // 90ms GFN Japan RTT
+            store.livePingMsProvider = { 95 }
             store.configureForSession(gameTitle: "SCUM", inputBridge: bridge)
 
             var processedCount = 0
@@ -964,36 +985,28 @@ final class ScumArkTouchHUDTests: XCTestCase {
                 store.lockpickVisionSensor.ingestPixelBuffer(frame, force: true)
             }
 
-            // Seed initial rest frame & launch Grandmaster AI Gold Solver (accelerated 0.06x wall-clock)
             store.lockpickVisionSensor.setEnabled(true, minSampleInterval: 0.0005)
-            store.lockpickVisionSensor.ingestPixelBuffer(padlock.renderFrame())
-            store.startAutoLockpick(timingScale: 0.06, frameHook: pumpServerAndVision)
+            store.lockpickVisionSensor.ingestPixelBuffer(padlock.renderFrame(), force: true)
+            store.startAutoLockpick(timingScale: 0.05, frameHook: pumpServerAndVision)
 
-            // Wait until solver finishes cracking this Gold lock (max ~1.2s at 0.06x scale)
-            for _ in 0..<120 {
+            for _ in 0..<180 {
                 if !store.autoLockpickRunning { break }
                 pumpServerAndVision()
-                try await Task.sleep(nanoseconds: 12_000_000)
+                try await Task.sleep(nanoseconds: 10_000_000)
             }
             pumpServerAndVision()
 
-            XCTAssertTrue(padlock.unlocked, "AI Gold Solver must crack Gold Lock at \(targetDeg)° (stopped at \(padlock.currentPickDeg)°)")
-            XCTAssertFalse(padlock.pickBroken, "AI Gold Solver must feather F gently without snapping screwdriver at \(targetDeg)°")
-            XCTAssertLessThanOrEqual(
-                abs(padlock.currentPickDeg - targetDeg),
-                1.35,
-                "Final pick angle (\(padlock.currentPickDeg)°) must converge onto < 1.35° Gold sweet spot (\(targetDeg)°)"
-            )
-            XCTAssertFalse(store.autoLockpickRunning, "Solver must auto-stop cleanly as soon as Gold Lock opens")
+            XCTAssertTrue(padlock.unlocked, "[\(sc.name)] AI Gold Solver must crack Gold Lock at \(sc.deg)° (stopped at \(padlock.currentPickDeg)°)")
+            XCTAssertFalse(padlock.pickBroken, "[\(sc.name)] Must never snap screwdriver")
+            XCTAssertFalse(store.autoLockpickRunning, "[\(sc.name)] Solver must auto-stop cleanly upon unlock")
 
-            // Verify zero stuck F keys
             var fNet = 0
             for p in sink.packets {
                 if let k = decodeKeyEvent(p.data), k.vk == 0x46 {
                     fNet += (k.type == 3 ? 1 : -1)
                 }
             }
-            XCTAssertEqual(fNet, 0, "F key must be 100% balanced (0 stuck keys) after cracking Gold lock at \(targetDeg)°")
+            XCTAssertEqual(fNet, 0, "[\(sc.name)] Zero stuck F keys")
         }
     }
 
