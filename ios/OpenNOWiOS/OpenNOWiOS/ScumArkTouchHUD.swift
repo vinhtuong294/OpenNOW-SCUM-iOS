@@ -250,27 +250,27 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
 
     var defaultPosition: ScumNormalizedPoint {
         switch self {
-        // Left side (ARK / PUBG ergonomic layout, clear of Dynamic Island & curved corners)
-        case .fireLeft:      return .init(x: 0.135, y: 0.34)
-        case .autoRun:       return .init(x: 0.065, y: 0.50)
-        case .freeLook:      return .init(x: 0.235, y: 0.44)
-        case .speedUp:       return .init(x: 0.065, y: 0.65)
-        case .speedDown:     return .init(x: 0.065, y: 0.80)
-        case .leanLeft:      return .init(x: 0.235, y: 0.28)
-        case .leanRight:     return .init(x: 0.310, y: 0.28)
-        case .slowWalk:      return .init(x: 0.155, y: 0.50)
+        // Left side (ARK / PUBG ergonomic layout, generous clearance from Dynamic Island & curved corners)
+        case .fireLeft:      return .init(x: 0.145, y: 0.34)
+        case .autoRun:       return .init(x: 0.075, y: 0.50)
+        case .freeLook:      return .init(x: 0.245, y: 0.44)
+        case .speedUp:       return .init(x: 0.075, y: 0.65)
+        case .speedDown:     return .init(x: 0.075, y: 0.80)
+        case .leanLeft:      return .init(x: 0.245, y: 0.28)
+        case .leanRight:     return .init(x: 0.320, y: 0.28)
+        case .slowWalk:      return .init(x: 0.165, y: 0.50)
 
         // Right side (ARK Mobile curved thumb cluster)
-        case .fireRight:     return .init(x: 0.855, y: 0.67)
-        case .ads:           return .init(x: 0.930, y: 0.47)
-        case .interact:      return .init(x: 0.745, y: 0.55)
-        case .reload:        return .init(x: 0.770, y: 0.39)
-        case .combatMode:    return .init(x: 0.855, y: 0.32)
-        case .viewToggle:    return .init(x: 0.935, y: 0.31)
-        case .jump:          return .init(x: 0.920, y: 0.85)
-        case .crouch:        return .init(x: 0.775, y: 0.85)
-        case .prone:         return .init(x: 0.685, y: 0.85)
-        case .holsterCancel: return .init(x: 0.685, y: 0.69)
+        case .fireRight:     return .init(x: 0.845, y: 0.67)
+        case .ads:           return .init(x: 0.920, y: 0.47)
+        case .interact:      return .init(x: 0.740, y: 0.55)
+        case .reload:        return .init(x: 0.765, y: 0.39)
+        case .combatMode:    return .init(x: 0.845, y: 0.32)
+        case .viewToggle:    return .init(x: 0.925, y: 0.31)
+        case .jump:          return .init(x: 0.915, y: 0.85)
+        case .crouch:        return .init(x: 0.770, y: 0.85)
+        case .prone:         return .init(x: 0.680, y: 0.85)
+        case .holsterCancel: return .init(x: 0.680, y: 0.69)
         }
     }
 
@@ -707,19 +707,33 @@ final class ScumArkHudStore: ObservableObject {
         if invCtrlActive { toggleInvCtrl() }
     }
 
-    func releaseAllInputs() {
+    /// Releases wire-level keyboard/mouse/gyro resources immediately without mutating SwiftUI
+    /// `@Published` properties synchronously (safe to call from `dismantleUIView` / `layoutSubviews`).
+    func releaseWireInputsOnly() {
         stopContinuousScroll()
         isHoldingADSButton = false
-        autoRunActive = false
-        adsToggledOn = false
-        leanState = .none
-        micActive = false
-        slowWalkActive = false
-        dragDropHolding = false
-        invShiftActive = false
-        invCtrlActive = false
+        if gyroRunning {
+            gyroRunning = false
+            motionManager.stopDeviceMotionUpdates()
+        }
         dispatcher.releaseAll()
+    }
+
+    func resetPublishedToggleFlags() {
+        if autoRunActive { autoRunActive = false }
+        if adsToggledOn { adsToggledOn = false }
+        if leanState != .none { leanState = .none }
+        if micActive { micActive = false }
+        if slowWalkActive { slowWalkActive = false }
+        if dragDropHolding { dragDropHolding = false }
+        if invShiftActive { invShiftActive = false }
+        if invCtrlActive { invCtrlActive = false }
         refreshGyroState()
+    }
+
+    func releaseAllInputs() {
+        releaseWireInputsOnly()
+        resetPublishedToggleFlags()
     }
 
     func translateVietnameseToEnglish(_ text: String) async -> String {
@@ -900,7 +914,7 @@ final class ScumArkTouchCanvasView: UIView {
     var hostSafeAreaInsets: UIEdgeInsets = .zero {
         didSet {
             if hostSafeAreaInsets != oldValue {
-                if !roles.isEmpty { cancelAllActiveTouches() }
+                if !roles.isEmpty { cancelAllActiveTouches(deferPublishedReset: true) }
                 syncFromStore()
             }
         }
@@ -996,7 +1010,10 @@ final class ScumArkTouchCanvasView: UIView {
     }
 
     func teardown() {
-        cancelAllActiveTouches()
+        // Called from UIViewRepresentable.dismantleUIView during SwiftUI GraphHost.invalidate().
+        // Release hardware/NVST keys immediately and defer @Published resets to the next main tick
+        // so SwiftUI never hits a simultaneous GraphHost exclusivity crash.
+        cancelAllActiveTouches(deferPublishedReset: true)
     }
 
     private func setupJoystickVisuals() {
@@ -1064,7 +1081,7 @@ final class ScumArkTouchCanvasView: UIView {
         super.safeAreaInsetsDidChange()
         if safeAreaInsets != lastSafeInsets {
             lastSafeInsets = safeAreaInsets
-            if !roles.isEmpty { cancelAllActiveTouches() }
+            if !roles.isEmpty { cancelAllActiveTouches(deferPublishedReset: true) }
             syncFromStore()
         }
     }
@@ -1073,7 +1090,7 @@ final class ScumArkTouchCanvasView: UIView {
         super.layoutSubviews()
         if bounds.size != lastBoundsSize {
             lastBoundsSize = bounds.size
-            if !roles.isEmpty { cancelAllActiveTouches() }
+            if !roles.isEmpty { cancelAllActiveTouches(deferPublishedReset: true) }
         }
         syncFromStore()
     }
@@ -1352,7 +1369,7 @@ final class ScumArkTouchCanvasView: UIView {
         }
     }
 
-    private func cancelAllActiveTouches() {
+    private func cancelAllActiveTouches(deferPublishedReset: Bool = false) {
         roles.removeAll()
         trackpadTouches.removeAll()
         lastTwoFingerMidY = nil
@@ -1361,8 +1378,16 @@ final class ScumArkTouchCanvasView: UIView {
         for (_, node) in buttonNodes {
             node.isHighlightedState = false
         }
-        store.releaseAllInputs()
-        syncFromStore()
+        if deferPublishedReset {
+            store.releaseWireInputsOnly()
+            let storeRef = store
+            DispatchQueue.main.async {
+                storeRef.resetPublishedToggleFlags()
+            }
+        } else {
+            store.releaseAllInputs()
+            syncFromStore()
+        }
     }
 
     // MARK: - ARK Mobile Floating Joystick -> WASD + Auto-Sprint + Lock
@@ -2222,7 +2247,7 @@ private struct ScumHoldTouchOverlay: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: ScumHoldTouchView, coordinator: ()) {
-        uiView.releaseIfHeld()
+        uiView.releaseIfHeld(deferred: true)
     }
 }
 
@@ -2239,10 +2264,15 @@ private final class ScumHoldTouchView: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func releaseIfHeld() {
+    func releaseIfHeld(deferred: Bool = false) {
         if activeTouch != nil {
             activeTouch = nil
-            onStateChanged(false)
+            if deferred {
+                let callback = onStateChanged
+                DispatchQueue.main.async { callback(false) }
+            } else {
+                onStateChanged(false)
+            }
         }
     }
 

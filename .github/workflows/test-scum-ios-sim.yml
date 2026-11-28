@@ -13,7 +13,7 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Select newest Xcode and boot iOS Simulator
+      - name: Select newest Xcode and pick iOS Simulator
         id: sim
         run: |
           NEWEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
@@ -34,14 +34,12 @@ jobs:
           ")
           echo "Selected simulator UDID: $UDID"
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
-          xcrun simctl boot "$UDID" || true
-          xcrun simctl bootstatus "$UDID" -b
 
       - name: Prepare vendored native libraries
         run: |
           python3 ios/OpenNOWiOS/BuildScripts/prepare-native-libraries.py
 
-      - name: Build for Testing (iOS Simulator)
+      - name: Build for Testing (Simulator, full CPU before boot)
         run: |
           xcodebuild build-for-testing \
             -project ios/OpenNOWiOS/OpenNOWiOS.xcodeproj \
@@ -52,6 +50,11 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM=""
+
+      - name: Boot single iOS Simulator
+        run: |
+          xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
+          xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
 
       - name: Run ScumArkTouchHUDTests on booted Simulator
         run: |

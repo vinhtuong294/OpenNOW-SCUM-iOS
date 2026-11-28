@@ -413,7 +413,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
                 // REAL ScumArkTouchHUDLayer
                 ScumArkTouchHUDLayer(store: store, streamControlsVisible: true)
             }
-            .frame(width: size.width, height: size.height)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
 
             let host = UIHostingController(rootView: sceneView)
