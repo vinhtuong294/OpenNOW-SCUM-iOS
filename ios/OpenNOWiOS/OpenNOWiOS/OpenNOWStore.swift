@@ -1051,6 +1051,7 @@ enum SettingsRouteTarget: String, Equatable {
 struct PendingLaunchRequest: Equatable {
     let game: CloudGame
     let zoneUrl: String?
+    var fallbackZoneUrls: [String] = []
     let launchOption: GameLaunchOption?
 }
 
@@ -7678,9 +7679,23 @@ final class OpenNOWStore: ObservableObject {
         }
     }
 
+    /// Distinguishes server/zone/network launch failures (safe to automatically fail over to the #2
+    /// least-crowded server) from account, entitlement, cancellation, or active-session-limit errors.
+    static func isRetryableZoneLaunchError(_ error: Error) -> Bool {
+        if OpenNOWErrorPresenter.isCancellation(error) { return false }
+        let kind = OpenNOWFailure.classify(error, context: .launch).kind
+        switch kind {
+        case .offline, .authExpired, .notEntitled, .sessionLimit:
+            return false
+        case .timeout, .capacity, .maintenance, .transportLost, .rejected, .unknown:
+            return true
+        }
+    }
+
     func launch(
         game: CloudGame,
         zoneUrl: String? = nil,
+        fallbackZoneUrls: [String] = [],
         launchOption: GameLaunchOption? = nil,
         settingsOverride: AppSettings? = nil
     ) async {
@@ -7817,7 +7832,17 @@ final class OpenNOWStore: ObservableObject {
                     resumableSessions.removeAll { $0.id == staleLaunchCandidate.id }
                     logger.info("Stopped stale session before relaunch id=\(staleLaunchCandidate.id, privacy: .public)")
                 }
-                func startNewSession(using settings: AppSettings) async throws -> ActiveSession {
+                var candidateUrls: [String] = [baseUrl]
+                for fb in fallbackZoneUrls {
+                    let clean = fb.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty,
+                       !StreamZonePolicy.isBlocked(clean),
+                       !candidateUrls.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) {
+                        candidateUrls.append(clean)
+                    }
+                }
+
+                func startNewSession(using settings: AppSettings, targetBaseUrl: String) async throws -> ActiveSession {
                     try Task.checkCancellation()
                     guard generation == authGeneration, operation == sessionOperationGeneration else { throw CancellationError() }
                     return try await api.startSession(
@@ -7829,32 +7854,54 @@ final class OpenNOWStore: ObservableObject {
                             for: settings,
                             membershipTier: subscription?.membershipTier ?? user?.membershipTier
                         ),
-                        streamingBaseUrl: baseUrl,
+                        streamingBaseUrl: targetBaseUrl,
                         launchAppIdOverride: launchAppId,
                         launcherName: effectiveLaunchOption?.storefront ?? "Auto",
                         deviceId: deviceId,
                         accountLinked: shouldSendAccountLinked(game: game, launchOption: effectiveLaunchOption)
                     )
                 }
-                do {
-                    started = try await startNewSession(using: launchSettings)
-                } catch let limit as CloudMatchSessionLimitError {
-                    try Task.checkCancellation()
-                    guard generation == authGeneration, operation == sessionOperationGeneration else { throw CancellationError() }
-                    let blockingSessions = limit.sessions.filter {
-                        remoteSessionIsLaunchable($0) && remoteSessionIsAllowed($0)
+
+                var startedSession: ActiveSession?
+                var lastLaunchError: Error?
+                for (attemptIndex, candidateBaseUrl) in candidateUrls.enumerated() {
+                    do {
+                        startedSession = try await startNewSession(using: launchSettings, targetBaseUrl: candidateBaseUrl)
+                        break
+                    } catch let limit as CloudMatchSessionLimitError {
+                        try Task.checkCancellation()
+                        guard generation == authGeneration, operation == sessionOperationGeneration else { throw CancellationError() }
+                        let blockingSessions = limit.sessions.filter {
+                            remoteSessionIsLaunchable($0) && remoteSessionIsAllowed($0)
+                        }
+                        if !blockingSessions.isEmpty { resumableSessions = blockingSessions }
+                        if let queued = compatibleRemoteSessions(blockingSessions, settings: launchSettings, session: refreshed)
+                            .first(where: { $0.appId == launchAppId && $0.status == 1 }) {
+                            startedSession = try await api.resumeQueuedSession(
+                                session: refreshed, candidate: queued, game: game,
+                                streamingBaseUrl: candidateBaseUrl, vpcId: cachedVpcId,
+                                settings: launchSettings, deviceId: deviceId
+                            )
+                            break
+                        } else {
+                            throw limit
+                        }
+                    } catch {
+                        lastLaunchError = error
+                        let hasNextFallback = attemptIndex + 1 < candidateUrls.count
+                        guard hasNextFallback, Self.isRetryableZoneLaunchError(error) else {
+                            throw error
+                        }
+                        let nextUrl = candidateUrls[attemptIndex + 1]
+                        logger.warning("Launch failed on server #\(attemptIndex + 1) (\(candidateBaseUrl, privacy: .public)): \(error.localizedDescription, privacy: .public); switching to fallback server #\(attemptIndex + 2) (\(nextUrl, privacy: .public))")
                     }
-                    if !blockingSessions.isEmpty { resumableSessions = blockingSessions }
-                    if let queued = compatibleRemoteSessions(blockingSessions, settings: launchSettings, session: refreshed)
-                        .first(where: { $0.appId == launchAppId && $0.status == 1 }) {
-                        started = try await api.resumeQueuedSession(
-                            session: refreshed, candidate: queued, game: game,
-                            streamingBaseUrl: baseUrl, vpcId: cachedVpcId,
-                            settings: launchSettings, deviceId: deviceId
-                        )
-                    } else {
-                        throw limit
-                    }
+                }
+                if let resolved = startedSession {
+                    started = resolved
+                } else if let lastLaunchError {
+                    throw lastLaunchError
+                } else {
+                    throw CancellationError()
                 }
             }
             try Task.checkCancellation()
@@ -7879,9 +7926,19 @@ final class OpenNOWStore: ObservableObject {
         }
     }
 
-    func scheduleLaunch(game: CloudGame, zoneUrl: String? = nil, launchOption: GameLaunchOption? = nil) {
+    func scheduleLaunch(
+        game: CloudGame,
+        zoneUrl: String? = nil,
+        fallbackZoneUrls: [String] = [],
+        launchOption: GameLaunchOption? = nil
+    ) {
         guard !isEndingSession, !isLaunchingSession else { return }
-        let request = PendingLaunchRequest(game: game, zoneUrl: zoneUrl, launchOption: launchOption)
+        let request = PendingLaunchRequest(
+            game: game,
+            zoneUrl: zoneUrl,
+            fallbackZoneUrls: fallbackZoneUrls,
+            launchOption: launchOption
+        )
         // Starting a second game silently discards the rig the first one is holding, which on the
         // free tier also burns the hour. Ask first — this is the one confirmation in the launch
         // path that is worth the interruption.
@@ -7908,6 +7965,7 @@ final class OpenNOWStore: ObservableObject {
             await self.launch(
                 game: conflict.request.game,
                 zoneUrl: conflict.request.zoneUrl,
+                fallbackZoneUrls: conflict.request.fallbackZoneUrls,
                 launchOption: conflict.request.launchOption
             )
         }
@@ -8027,6 +8085,7 @@ final class OpenNOWStore: ObservableObject {
             await self.launch(
                 game: request.game,
                 zoneUrl: request.zoneUrl,
+                fallbackZoneUrls: request.fallbackZoneUrls,
                 launchOption: request.launchOption
             )
         }

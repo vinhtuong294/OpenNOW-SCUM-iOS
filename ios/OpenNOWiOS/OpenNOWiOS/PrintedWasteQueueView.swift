@@ -142,6 +142,59 @@ private func printedWasteScore(_ zone: PrintedWasteZone, maxPing: Int, maxQueue:
         + (Double(zone.queuePosition) / Double(maxQueue)) * 0.25
 }
 
+/// Ranks distinct GeForce NOW regional routes strictly by shortest live queue first,
+/// breaking ties by lowest measured ping and stable ID.
+/// Guarantees index 0 (#1 least-crowded) and index 1 (#2 fallback) point to distinct server hosts.
+func rankedLeastCrowdedPrintedWasteZones(in zones: [PrintedWasteZone]) -> [PrintedWasteZone] {
+    let allowed = zones.filter {
+        $0.queuePosition >= 0
+            && !StreamZonePolicy.isBlocked($0.id)
+            && !StreamZonePolicy.isBlocked($0.zoneUrl)
+    }
+    guard !allowed.isEmpty else { return [] }
+
+    // Pick the single best zone per distinct regional route URL so automatic fallback never retries the same host
+    let byRoute = Dictionary(grouping: allowed, by: { $0.zoneUrl.lowercased() })
+    let bestPerRoute: [PrintedWasteZone] = byRoute.values.compactMap { group in
+        group.min { lhs, rhs in
+            if lhs.queuePosition != rhs.queuePosition { return lhs.queuePosition < rhs.queuePosition }
+            let lp = lhs.pingMs ?? .max
+            let rp = rhs.pingMs ?? .max
+            if lp != rp { return lp < rp }
+            return lhs.id < rhs.id
+        }
+    }
+
+    return bestPerRoute.sorted { lhs, rhs in
+        if lhs.queuePosition != rhs.queuePosition { return lhs.queuePosition < rhs.queuePosition }
+        let lp = lhs.pingMs ?? .max
+        let rp = rhs.pingMs ?? .max
+        if lp != rp { return lp < rp }
+        return lhs.id < rhs.id
+    }
+}
+
+/// Returns ordered backup server URLs (distinct from `primaryUrl`) starting with the #2 least-crowded server.
+func fallbackPrintedWasteZoneURLs(
+    excluding primaryUrl: String?,
+    in zones: [PrintedWasteZone],
+    enabled: Bool,
+    limit: Int = 2
+) -> [String] {
+    guard enabled, limit > 0 else { return [] }
+    let primaryNormalized = primaryUrl?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var result: [String] = []
+    for candidate in rankedLeastCrowdedPrintedWasteZones(in: zones) {
+        let normalized = candidate.zoneUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if normalized == primaryNormalized { continue }
+        if !result.contains(where: { $0.lowercased() == normalized }) {
+            result.append(candidate.zoneUrl)
+        }
+        if result.count >= limit { break }
+    }
+    return result
+}
+
 func printedWasteRegionalURL(zoneId: String, title: String?, regions: [StreamRegion]) -> String? {
     guard zoneId.hasPrefix("NP-"), !zoneId.hasPrefix("NPA-"),
           let title = title?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -179,6 +232,7 @@ struct PrintedWasteQueueView: View {
 
     let game: CloudGame
     let onConfirm: (String?) -> Void
+    var onConfirmWithFallbacks: ((String?, [String]) -> Void)? = nil
     #if DEBUG
     var usesPreviewServers = false
     #endif
@@ -186,29 +240,45 @@ struct PrintedWasteQueueView: View {
     @State private var zones: [PrintedWasteZone] = []
     @State private var regionGroups: [(region: String, locations: [PrintedWasteLocation])] = []
     @State private var loadGeneration = UUID()
-    @State private var routingPreference: RoutingPreference = .auto
+    @State private var routingPreference: RoutingPreference = .leastCrowded
     @State private var selectedZoneId: String?
+    @State private var autoFallbackToSecond = true
     @State private var isLoading = true
     @State private var fetchError: String?
     @State private var lastAutoZoneId: String?
     @State private var lastClosestZoneId: String?
 
     private enum RoutingPreference: Hashable {
+        case leastCrowded
         case auto
         case closest
         case manual
 
         var title: String {
             switch self {
-            case .auto: return "Automatic"
-            case .closest: return "Closest"
-            case .manual: return "Manual"
+            case .leastCrowded: return "Vắng nhất"
+            case .auto: return "Tự động"
+            case .closest: return "Gần nhất"
+            case .manual: return "Tự chọn"
             }
         }
     }
 
     private var isTestingPings: Bool {
         zones.contains(where: \.isMeasuring)
+    }
+
+    private var rankedLeastCrowded: [PrintedWasteZone] {
+        rankedLeastCrowdedPrintedWasteZones(in: zones)
+    }
+
+    private var leastCrowdedFirstZone: PrintedWasteZone? {
+        rankedLeastCrowded.first
+    }
+
+    private var leastCrowdedSecondZone: PrintedWasteZone? {
+        let primaryUrl = selectedZoneUrl?.lowercased()
+        return rankedLeastCrowded.first(where: { $0.zoneUrl.lowercased() != primaryUrl })
     }
 
     private var computedAutoZone: PrintedWasteZone? {
@@ -274,24 +344,37 @@ struct PrintedWasteQueueView: View {
 
     private var selectedZoneUrl: String? {
         switch routingPreference {
+        case .leastCrowded:
+            return leastCrowdedFirstZone?.zoneUrl ?? autoZone?.zoneUrl
         case .auto:
             return autoZone?.zoneUrl
         case .closest:
             return closestZone?.zoneUrl ?? autoZone?.zoneUrl
         case .manual:
-            return zones.first(where: { $0.id == selectedZoneId })?.zoneUrl ?? autoZone?.zoneUrl
+            return zones.first(where: { $0.id == selectedZoneId })?.zoneUrl ?? leastCrowdedFirstZone?.zoneUrl ?? autoZone?.zoneUrl
         }
     }
 
     private var selectedRoutingZone: PrintedWasteZone? {
         switch routingPreference {
+        case .leastCrowded:
+            return leastCrowdedFirstZone ?? autoZone
         case .auto:
             return autoZone
         case .closest:
             return closestZone ?? autoZone
         case .manual:
-            return zones.first(where: { $0.id == selectedZoneId }) ?? autoZone
+            return zones.first(where: { $0.id == selectedZoneId }) ?? leastCrowdedFirstZone ?? autoZone
         }
+    }
+
+    private var resolvedFallbackZoneUrls: [String] {
+        fallbackPrintedWasteZoneURLs(
+            excluding: selectedZoneUrl,
+            in: zones,
+            enabled: autoFallbackToSecond,
+            limit: 2
+        )
     }
 
     var body: some View {
@@ -415,10 +498,18 @@ struct PrintedWasteQueueView: View {
 
     private var routingPicker: some View {
         Picker("Routing", selection: $routingPreference) {
+            Text(RoutingPreference.leastCrowded.title).tag(RoutingPreference.leastCrowded)
             Text(RoutingPreference.auto.title).tag(RoutingPreference.auto)
             Text(RoutingPreference.closest.title).tag(RoutingPreference.closest)
             Text(RoutingPreference.manual.title).tag(RoutingPreference.manual)
         }
+    }
+
+    private func leastCrowdedRank(for location: PrintedWasteLocation) -> Int? {
+        let ranked = rankedLeastCrowded
+        if let first = ranked.first, location.zoneIDs.contains(first.id) { return 1 }
+        if ranked.count > 1, location.zoneIDs.contains(ranked[1].id) { return 2 }
+        return nil
     }
 
     private func locationGroup(
@@ -436,7 +527,8 @@ struct PrintedWasteQueueView: View {
                         title: location.title, alternateCount: location.alternateCount,
                         gpuTier: location.gpuTier,
                         isSelected: selected.map { location.zoneIDs.contains($0.id) } ?? false,
-                        isAuto: recommended.map { location.zoneIDs.contains($0.id) } ?? false
+                        isAuto: recommended.map { location.zoneIDs.contains($0.id) } ?? false,
+                        leastCrowdedRank: leastCrowdedRank(for: location)
                     )
                     .contentShape(Rectangle())
                 }
@@ -457,9 +549,21 @@ struct PrintedWasteQueueView: View {
                 Text(game.title)
                     .font(.headline)
                     .lineLimit(2)
-                Text(selectedRoutingZone?.title ?? "Automatic")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                if let primary = selectedRoutingZone {
+                    let prefix = routingPreference == .leastCrowded ? "#1 Vắng nhất: " : (routingPreference == .manual ? "Tự chọn: " : "")
+                    Text("\(prefix)\(primary.title) (\(primary.queuePosition) chờ)")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.primary)
+                } else {
+                    Text("Vắng nhất (Tự động)")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                if autoFallbackToSecond, let backup = leastCrowdedSecondZone {
+                    Text("Dự phòng nếu lỗi (#2): \(backup.title) (\(backup.queuePosition) chờ)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if let updatedAt = selectedRoutingZone?.lastUpdated, updatedAt.isFinite {
                     Text("Updated \(Date(timeIntervalSince1970: updatedAt), style: .relative) ago")
                         .font(OpenNOWFont.overline)
@@ -473,6 +577,10 @@ struct PrintedWasteQueueView: View {
     private var launchFooter: some View {
         VStack(spacing: 10) {
             Divider()
+
+            Toggle("Tự chuyển sang server vắng nhì nếu lỗi", isOn: $autoFallbackToSecond)
+                .font(.caption.weight(.medium))
+                .tint(accent.color)
 
             if isTestingPings {
                 HStack(spacing: 8) {
@@ -500,7 +608,11 @@ struct PrintedWasteQueueView: View {
                     Task { await loadZones() }
                     return
                 }
-                onConfirm(selectedZoneUrl)
+                if let onConfirmWithFallbacks {
+                    onConfirmWithFallbacks(selectedZoneUrl, resolvedFallbackZoneUrls)
+                } else {
+                    onConfirm(selectedZoneUrl)
+                }
                 dismiss()
             } label: {
                 HStack {
@@ -743,6 +855,7 @@ private struct ZoneRow: View {
     let gpuTier: String?
     let isSelected: Bool
     let isAuto: Bool
+    var leastCrowdedRank: Int? = nil
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
@@ -791,6 +904,11 @@ private struct ZoneRow: View {
     private var metadata: some View {
         statusText(zone.queuePosition >= 0 ? "Queue \(zone.queuePosition)" : "Queue unavailable",
                    color: zone.queuePosition >= 0 ? queueColor(zone.queuePosition) : .secondary)
+        if leastCrowdedRank == 1 {
+            statusText("#1 Vắng nhất", color: .green)
+        } else if leastCrowdedRank == 2 {
+            statusText("#2 Vắng nhì", color: .cyan)
+        }
         if let gpuTier { statusText(gpuTier, color: .secondary) }
         if isAuto {
             statusText("Recommended", color: .secondary)
@@ -885,9 +1003,20 @@ private struct PrintedWasteLaunchSheetModifier: ViewModifier {
                 pendingLaunchRequest = nil
             }
             .opennowBottomSheet(item: sheetBinding, heightFraction: 0.86, maxHeight: 720) { request in
-                PrintedWasteQueueView(game: request.game) { selectedZoneUrl in
-                    store.scheduleLaunch(game: request.game, zoneUrl: selectedZoneUrl, launchOption: request.launchOption)
-                }
+                PrintedWasteQueueView(
+                    game: request.game,
+                    onConfirm: { selectedZoneUrl in
+                        store.scheduleLaunch(game: request.game, zoneUrl: selectedZoneUrl, launchOption: request.launchOption)
+                    },
+                    onConfirmWithFallbacks: { primaryZoneUrl, fallbackUrls in
+                        store.scheduleLaunch(
+                            game: request.game,
+                            zoneUrl: primaryZoneUrl,
+                            fallbackZoneUrls: fallbackUrls,
+                            launchOption: request.launchOption
+                        )
+                    }
+                )
                 .environmentObject(store)
             }
     }

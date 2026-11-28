@@ -471,6 +471,67 @@ final class ScumArkTouchHUDTests: XCTestCase {
         }
         try await renderScenario(filename: "07-iphone-se-compact.png", size: CGSize(width: 667, height: 375), safeInsets: .zero) { _ in }
     }
+
+    // MARK: - 6. Least-Crowded Server Selection & #2 Automatic Failover
+
+    func testLeastCrowdedServerRankingAndDistinctFallbackSelection() {
+        let sampleZones: [PrintedWasteZone] = [
+            PrintedWasteZone(id: "NP-TYO-01", title: "Japan", region: "JP", regionLabel: "Japan",
+                queuePosition: 45, etaMs: 900_000, zoneUrl: "https://ap-japan.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 78, isMeasuring: false, regionSuffix: "01"),
+            PrintedWasteZone(id: "NP-SJC6-04", title: "US California North", region: "US", regionLabel: "North America",
+                queuePosition: 6, etaMs: 120_000, zoneUrl: "https://us-california-north.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 185, isMeasuring: false, regionSuffix: "04"),
+            PrintedWasteZone(id: "NP-SJC6-06", title: "US California North", region: "US", regionLabel: "North America",
+                queuePosition: 3, etaMs: 60_000, zoneUrl: "https://us-california-north.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 185, isMeasuring: false, regionSuffix: "06"),
+            PrintedWasteZone(id: "NP-LON-05", title: "London", region: "EU", regionLabel: "Europe",
+                queuePosition: 9, etaMs: 180_000, zoneUrl: "https://eu-united-kingdom-1.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 195, isMeasuring: false, regionSuffix: "05"),
+            PrintedWasteZone(id: "NP-YYZ-01", title: "Ontario", region: "CA", regionLabel: "Canada",
+                queuePosition: 14, etaMs: 260_000, zoneUrl: "https://ca-ontario.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 228, isMeasuring: false, regionSuffix: "01")
+        ]
+
+        let ranked = rankedLeastCrowdedPrintedWasteZones(in: sampleZones)
+        XCTAssertEqual(ranked.count, 4, "Should collapse duplicate zones sharing the same regional route URL")
+        XCTAssertEqual(ranked[0].id, "NP-SJC6-06", "#1 least-crowded must be California North (queue 3)")
+        XCTAssertEqual(ranked[1].id, "NP-LON-05", "#2 least-crowded fallback must be distinct London route (queue 9)")
+        XCTAssertEqual(ranked[2].id, "NP-YYZ-01", "#3 fallback must be Ontario (queue 14)")
+
+        let fallbacks = fallbackPrintedWasteZoneURLs(
+            excluding: ranked[0].zoneUrl,
+            in: sampleZones,
+            enabled: true,
+            limit: 2
+        )
+        XCTAssertEqual(fallbacks, [
+            "https://eu-united-kingdom-1.cloudmatchbeta.nvidiagrid.net/",
+            "https://ca-ontario.cloudmatchbeta.nvidiagrid.net/"
+        ])
+
+        // Disabled fallback must return empty array (strict manual-only behavior)
+        XCTAssertTrue(
+            fallbackPrintedWasteZoneURLs(excluding: ranked[0].zoneUrl, in: sampleZones, enabled: false).isEmpty
+        )
+    }
+
+    func testRetryableZoneFallbackErrorClassification() {
+        let timeoutErr = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        XCTAssertTrue(OpenNOWStore.isRetryableZoneLaunchError(timeoutErr), "Server timeout must trigger #2 server fallback")
+
+        let serverCapacityErr = NSError(domain: "OpenNOW.API", code: 503, userInfo: [NSLocalizedDescriptionKey: "All rigs in this region are busy"])
+        XCTAssertTrue(OpenNOWStore.isRetryableZoneLaunchError(serverCapacityErr), "Zone capacity/503 error must trigger #2 server fallback")
+
+        let offlineErr = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        XCTAssertFalse(OpenNOWStore.isRetryableZoneLaunchError(offlineErr), "No-internet error must NOT blindly loop servers")
+
+        XCTAssertFalse(OpenNOWStore.isRetryableZoneLaunchError(CancellationError()), "User cancellation must NOT retry fallback")
+        XCTAssertFalse(
+            OpenNOWStore.isRetryableZoneLaunchError(CloudMatchSessionLimitError(sessions: [], code: "LIMIT")),
+            "Active session limit must NOT spin up another zone session"
+        )
+    }
 }
 
 #endif
