@@ -219,8 +219,10 @@ final class ScumArkTouchHUDTests: XCTestCase {
         XCTAssertFalse(store.isInventoryMouseMode)
         XCTAssertEqual(sink.packets.count, packetsBeforeRecovery, "Chỉ về FPS recovery must emit zero Tab keys")
 
-        // Re-open Tab, drag-drop item + right-click context menu + scroll backpack + close Tab
+        // Re-open Tab, fast-loot double-click, rotate item (Ctrl+Wheel), drag-drop + right-click + close Tab
         store.triggerInventoryTab(ignoreDebounce: true)
+        store.dispatcher.doubleTapMouse(1)
+        store.dispatcher.rotateItemInInventory()
         store.setDragDropHold(true)
         store.dispatcher.moveMouse(dx: 28, dy: 12)
         store.setDragDropHold(false)
@@ -229,6 +231,19 @@ final class ScumArkTouchHUDTests: XCTestCase {
         store.closeOverlayWithKey(.tab)
         XCTAssertEqual(store.overlayMode, .fps)
         XCTAssertFalse(store.isInventoryMouseMode)
+
+        // Health / Medical shortcut (Shift+Q) -> .health mode -> instant return without key
+        store.triggerHealthOverlay(ignoreDebounce: true)
+        XCTAssertEqual(store.overlayMode, .health)
+        XCTAssertTrue(store.isInventoryMouseMode)
+        store.returnToFpsWithoutKey()
+        XCTAssertEqual(store.overlayMode, .fps)
+
+        // Trackpad acceleration curve: slow move = 1.0x precision, fast swipe = accelerated > 1.8x
+        let slowMove = ScumArkTouchCanvasView.acceleratedTrackpadDelta(dx: 2.0, dy: 0, sensitivity: 2.0)
+        let fastMove = ScumArkTouchCanvasView.acceleratedTrackpadDelta(dx: 20.0, dy: 0, sensitivity: 2.0)
+        XCTAssertEqual(slowMove.x, 4.0, accuracy: 0.01)
+        XCTAssertGreaterThan(fastMove.x, 70.0, "Fast flick must accelerate across SCUM inventory screen")
 
         // D. Direct typing (SCUM server browser) + Chat message (T -> Unicode -> Enter)
         store.dispatcher.sendDirectText("SCUM Official EU #12", pressEnter: true)
@@ -454,7 +469,10 @@ final class ScumArkTouchHUDTests: XCTestCase {
                     statsOverlayVisible: true,
                     statsPosition: .right,
                     stretchToFill: true,
-                    onToggleStretchToFill: { _ in }
+                    isVpnActive: false,
+                    onToggleStretchToFill: { _ in },
+                    onReconnectDirect: {},
+                    onApplyLowLatencyPreset: {}
                 )
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

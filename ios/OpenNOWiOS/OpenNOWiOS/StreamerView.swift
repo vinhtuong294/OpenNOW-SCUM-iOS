@@ -700,8 +700,15 @@ struct StreamerView: View {
                     statsOverlayVisible: coordinator.showStatsOverlay && !streamChromeHidden,
                     statsPosition: coordinator.streamerPreferences.statsPosition,
                     stretchToFill: coordinator.streamerPreferences.stretchStreamToFill,
+                    isVpnActive: coordinator.isVpnTunnelActive,
                     onToggleStretchToFill: { enabled in
                         coordinator.setStretchStreamToFill(enabled)
+                    },
+                    onReconnectDirect: {
+                        coordinator.reconnectDirectRoute(reason: "Đang nối lại đường mạng trực tiếp...")
+                    },
+                    onApplyLowLatencyPreset: {
+                        coordinator.applyScumLowLatencyDisplayPreset()
                     }
                 )
 
@@ -2685,6 +2692,8 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
     @Published var showStatusOverlay = true
     @Published var retryAvailable = false
     @Published var showStatsOverlay = false
+    @Published var isVpnTunnelActive = false
+    private var vpnAutoReconnectWorkItem: DispatchWorkItem?
     @Published var controlsPanelVisible = false {
         didSet { inputBridge.setControllerHUDActive(controlsPanelVisible) }
     }
@@ -3711,18 +3720,65 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
         networkMonitorStarted = true
         networkMonitor.pathUpdateHandler = { [weak self] path in
             let transport = NativeStreamNetworkTransport(path: path)
+            let vpnNowActive = path.usesInterfaceType(.other)
+            let pathSatisfied = path.status == .satisfied
             Task { @MainActor [weak self] in
                 guard let self, !self.stopped else { return }
+                let wasVpnActive = self.isVpnTunnelActive
+                if self.isVpnTunnelActive != vpnNowActive {
+                    self.isVpnTunnelActive = vpnNowActive
+                }
                 var updatedStatus = self.deviceStatus
-                guard updatedStatus.networkTransport != transport else { return }
-                updatedStatus.networkTransport = transport
-                self.deviceStatus = updatedStatus
+                if updatedStatus.networkTransport != transport {
+                    updatedStatus.networkTransport = transport
+                    self.deviceStatus = updatedStatus
+                }
+                // Auto-reconnect WebRTC directly when the user turns VPN OFF mid-stream so the stream
+                // immediately drops the old VPN/TURN relay route and uses direct Wi-Fi/5G without losing SCUM.
+                if wasVpnActive && !vpnNowActive && pathSatisfied && self.mediaTransportConnected {
+                    self.scheduleVpnOffDirectReconnect()
+                }
             }
         }
         networkMonitor.start(queue: networkMonitorQueue)
     }
 
+    private func scheduleVpnOffDirectReconnect() {
+        vpnAutoReconnectWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.stopped, !self.isVpnTunnelActive else { return }
+            self.reconnectDirectRoute(reason: "VPN đã tắt — Đang nối trực tiếp giảm ping...")
+        }
+        vpnAutoReconnectWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.70, execute: work)
+    }
+
+    func reconnectDirectRoute(reason: String) {
+        guard !stopped, onRetry != nil else { return }
+        vpnAutoReconnectWorkItem?.cancel()
+        vpnAutoReconnectWorkItem = nil
+        updateStatus("Reconnecting", detail: reason)
+        retry()
+    }
+
+    func applyScumLowLatencyDisplayPreset() {
+        var updated = liveSettings
+        updated.preferredAspectRatio = "20:9"
+        updated.preferredResolution = "1600x720"
+        updated.preferredFPS = 60
+        updated.maxBitrateMbps = 22
+        updated.enableL4S = true
+        updated.streamSharpeningEnabled = true
+        updated.streamSharpeningAmount = 0.35
+        updated.streamerPreferences.stretchStreamToFill = true
+        liveSettings = updated
+        setStretchStreamToFill(true)
+        onSettingsChange(updated)
+    }
+
     private func stopNetworkMonitoring() {
+        vpnAutoReconnectWorkItem?.cancel()
+        vpnAutoReconnectWorkItem = nil
         guard networkMonitorStarted else { return }
         networkMonitor.pathUpdateHandler = nil
         networkMonitor.cancel()

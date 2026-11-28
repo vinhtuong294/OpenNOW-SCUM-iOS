@@ -396,7 +396,7 @@ struct MainTabView: View {
     @State private var bugReportPresented = false
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    private static let maxStreamerAutoRetries = 3
+    private static let maxStreamerAutoRetries = 8
 
     init(initialPage: AppLaunchPage) {
         let initialTab: Tab
