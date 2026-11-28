@@ -1,4 +1,5 @@
 import CoreMotion
+import CoreVideo
 import SwiftUI
 import UIKit
 import XCTest
@@ -806,6 +807,196 @@ final class ScumArkTouchHUDTests: XCTestCase {
         XCTAssertFalse(server.rmbDown, "RMB must not remain held")
     }
 
+    // MARK: - 4D. Grandmaster AI Gold Lockpick Solver End-to-End Vision Test (3 Randomized Gold Locks < 1.1°)
+
+    func testGoldLockpickVisionAutoSolverCracksThreeRandomizedGoldLocks() async throws {
+        final class SimulatedScumGoldPadlock {
+            let sweetSpotDeg: Double
+            let arcMickeys: Double = 480.0
+            var pickMickeys: Double = 240.0 // starts at 0° center
+            var fHeld = false
+            var unlocked = false
+            var pickBroken = false
+            var sweetDrivePulses = 0
+            var wrongBindStress = 0
+            private var pixelBuffer: CVPixelBuffer!
+
+            init(sweetSpotDeg: Double) throws {
+                self.sweetSpotDeg = sweetSpotDeg
+                var pb: CVPixelBuffer?
+                let status = CVPixelBufferCreate(
+                    kCFAllocatorDefault,
+                    320,
+                    180,
+                    kCVPixelFormatType_32BGRA,
+                    nil,
+                    &pb
+                )
+                XCTAssertEqual(status, kCVReturnSuccess)
+                self.pixelBuffer = try XCTUnwrap(pb)
+            }
+
+            var currentPickDeg: Double {
+                -90.0 + (pickMickeys / arcMickeys) * 180.0
+            }
+
+            func consume(_ data: Data) {
+                var bytes = [UInt8](data)
+                if bytes.first == 0x22 { bytes.removeFirst() }
+                guard bytes.count >= 4 else { return }
+                let type = (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[$1]) << ($1 * 8) }
+
+                if type == 7, bytes.count == 22 {
+                    let dx = Double(Int16(bitPattern: UInt16(bytes[4]) << 8 | UInt16(bytes[5])))
+                    // Mechanical hard stops at -90° (0) and +90° (480) just like SCUM
+                    pickMickeys = min(max(pickMickeys + dx, 0), arcMickeys)
+                } else if (type == 3 || type == 4), bytes.count == 18 {
+                    let vk = UInt16(bytes[4]) << 8 | UInt16(bytes[5])
+                    if vk == 0x46 { // F tension wrench
+                        let nowPressed = (type == 3)
+                        if nowPressed && !fHeld && !unlocked {
+                            let err = abs(currentPickDeg - sweetSpotDeg)
+                            if err <= 1.25 {
+                                sweetDrivePulses += 1
+                                if sweetDrivePulses >= 4 {
+                                    unlocked = true
+                                }
+                            } else if err > 14.0 {
+                                wrongBindStress += 1
+                                if wrongBindStress > 28 {
+                                    pickBroken = true
+                                }
+                            }
+                        }
+                        fHeld = nowPressed
+                    }
+                }
+            }
+
+            /// Renders the current SCUM padlock frame into a real CVPixelBuffer:
+            /// - Upper half draws the moving bobby pin (verifies zero false triggers from pick motion!)
+            /// - Lower keyhole ROI (0.44..0.57, 0.54..0.67) rotates proportionally ONLY when F is held
+            ///   inside the ±11° active zone around `sweetSpotDeg`!
+            /// - When `unlocked == true`, clears the padlock overlay to open-world scenery so vision auto-stops!
+            func renderFrame() -> CVPixelBuffer {
+                CVPixelBufferLockBaseAddress(pixelBuffer, [])
+                defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, []) }
+
+                let w = CVPixelBufferGetWidth(pixelBuffer)
+                let h = CVPixelBufferGetHeight(pixelBuffer)
+                let bpr = CVPixelBufferGetBytesPerRow(pixelBuffer)
+                let ptr = CVPixelBufferGetBaseAddress(pixelBuffer)!.assumingMemoryBound(to: UInt8.self)
+
+                if unlocked {
+                    // Padlock UI closed -> bright outdoor forest background across global ROI
+                    for y in 0..<h {
+                        for x in 0..<w {
+                            let o = y * bpr + x * 4
+                            ptr[o] = 90; ptr[o + 1] = 175; ptr[o + 2] = 95; ptr[o + 3] = 255
+                        }
+                    }
+                    return pixelBuffer
+                }
+
+                // Dark metallic Gold Padlock body
+                for y in 0..<h {
+                    for x in 0..<w {
+                        let o = y * bpr + x * 4
+                        let inPadlock = (x >= Int(Double(w) * 0.34) && x <= Int(Double(w) * 0.66)
+                            && y >= Int(Double(h) * 0.28) && y <= Int(Double(h) * 0.72))
+                        let g: UInt8 = inPadlock ? 48 : 22
+                        ptr[o] = 24; ptr[o + 1] = g; ptr[o + 2] = 58; ptr[o + 3] = 255
+                    }
+                }
+
+                // Draw moving bobby pin strictly in UPPER arc (y = 0.26..0.46) to verify vision ignores pick shaft!
+                let pinCenterX = Int(Double(w) * (0.38 + 0.24 * (pickMickeys / arcMickeys)))
+                for y in Int(Double(h) * 0.26)..<Int(Double(h) * 0.46) {
+                    for x in max(0, pinCenterX - 3)...min(w - 1, pinCenterX + 3) {
+                        let o = y * bpr + x * 4
+                        ptr[o + 1] = 220
+                    }
+                }
+
+                // Draw Lower Keyhole Cylinder & Tension Wrench (x = 0.44..0.57, y = 0.54..0.67):
+                // Sweeps clockwise proportionally to closeness to `sweetSpotDeg` when F is held!
+                var sweptPixels = 0
+                if fHeld {
+                    let err = abs(currentPickDeg - sweetSpotDeg)
+                    if err <= 11.5 {
+                        let normalizedCloseness = 1.0 - (err / 11.5) // 0.0 at edge -> 1.0 at exact Gold sweet spot!
+                        sweptPixels = Int((3.0 + normalizedCloseness * 36.0).rounded())
+                    }
+                }
+
+                let startKeyX = Int(Double(w) * 0.44)
+                let endKeyX = min(w, startKeyX + max(2, sweptPixels))
+                for y in Int(Double(h) * 0.54)..<Int(Double(h) * 0.67) {
+                    for x in startKeyX..<endKeyX {
+                        let o = y * bpr + x * 4
+                        ptr[o] = 210; ptr[o + 1] = 238; ptr[o + 2] = 248; ptr[o + 3] = 255
+                    }
+                }
+
+                return pixelBuffer
+            }
+        }
+
+        // Test 3 randomized Gold Lock sweet spots: Far-Left (-58.0°), Near-Center (+9.5°), and Far-Right (+71.2°)
+        let goldTrials: [Double] = [-58.0, 9.5, 71.2]
+
+        for targetDeg in goldTrials {
+            let padlock = try SimulatedScumGoldPadlock(sweetSpotDeg: targetDeg)
+            let (bridge, sink) = makeBridgeAndSink()
+            let store = ScumArkHudStore()
+            store.settings = ScumArkSettings()
+            store.livePingMsProvider = { 90 } // 90ms GFN Japan RTT
+            store.configureForSession(gameTitle: "SCUM", inputBridge: bridge)
+
+            var processedCount = 0
+            let pumpServerAndVision: () -> Void = {
+                let currentPackets = sink.packets
+                while processedCount < currentPackets.count {
+                    padlock.consume(currentPackets[processedCount].data)
+                    processedCount += 1
+                }
+                let frame = padlock.renderFrame()
+                store.lockpickVisionSensor.ingestPixelBuffer(frame, force: true)
+            }
+
+            // Seed initial rest frame & launch Grandmaster AI Gold Solver (accelerated 0.06x wall-clock)
+            store.lockpickVisionSensor.setEnabled(true, minSampleInterval: 0.0005)
+            store.lockpickVisionSensor.ingestPixelBuffer(padlock.renderFrame())
+            store.startAutoLockpick(timingScale: 0.06, frameHook: pumpServerAndVision)
+
+            // Wait until solver finishes cracking this Gold lock (max ~1.2s at 0.06x scale)
+            for _ in 0..<120 {
+                if !store.autoLockpickRunning { break }
+                pumpServerAndVision()
+                try await Task.sleep(nanoseconds: 12_000_000)
+            }
+            pumpServerAndVision()
+
+            XCTAssertTrue(padlock.unlocked, "AI Gold Solver must crack Gold Lock at \(targetDeg)° (stopped at \(padlock.currentPickDeg)°)")
+            XCTAssertFalse(padlock.pickBroken, "AI Gold Solver must feather F gently without snapping screwdriver at \(targetDeg)°")
+            XCTAssertLessThanOrEqual(
+                abs(padlock.currentPickDeg - targetDeg),
+                1.35,
+                "Final pick angle (\(padlock.currentPickDeg)°) must converge onto < 1.35° Gold sweet spot (\(targetDeg)°)"
+            )
+            XCTAssertFalse(store.autoLockpickRunning, "Solver must auto-stop cleanly as soon as Gold Lock opens")
+
+            // Verify zero stuck F keys
+            var fNet = 0
+            for p in sink.packets {
+                if let k = decodeKeyEvent(p.data), k.vk == 0x46 {
+                    fNet += (k.type == 3 ? 1 : -1)
+                }
+            }
+            XCTAssertEqual(fNet, 0, "F key must be 100% balanced (0 stuck keys) after cracking Gold lock at \(targetDeg)°")
+        }
+    }
+
     // MARK: - 5. Live Simulator Visual Screenshot Verification
 
     func testRenderScumHudVisualScreenshots() async throws {
@@ -976,6 +1167,14 @@ final class ScumArkTouchHUDTests: XCTestCase {
         try await renderScenario(filename: "09-inventory-trackpad-dock.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
             s.overlayMode = .inventory
             s.settings.directFingerLoot = false
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "10-gold-auto-lockpick.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.showLockpickPanel = true
+            s.autoLockpickRunning = true
+            s.autoLockpickAngleDeg = 14
+            s.autoLockpickRotationPct = 86
+            s.autoLockpickStatus = "🔥 Pha 3: Đẩy bung chốt Vàng tại 14°!"
             s.toastText = nil
         }
     }

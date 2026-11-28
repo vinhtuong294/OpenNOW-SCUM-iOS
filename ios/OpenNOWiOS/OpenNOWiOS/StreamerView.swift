@@ -826,6 +826,10 @@ struct StreamerView: View {
             .task(id: coordinator.sessionID) {
                 coordinator.handleScenePhase(scenePhase)
                 coordinator.start(viewportSize: proxy.size)
+                coordinator.bindScumLockpickVisionSensor(scumHudStore.lockpickVisionSensor)
+                scumHudStore.livePingMsProvider = { [weak coordinator] in
+                    coordinator?.currentPingMs ?? 120
+                }
                 scumHudStore.configureForSession(gameTitle: coordinator.gameTitle, inputBridge: coordinator.inputBridge)
             }
             .onChangeCompat(of: scenePhase) { newPhase in
@@ -3324,6 +3328,16 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
             scrollScale: CGFloat(liveSettings.touch.nativeTouchScrollScale),
             jitterThreshold: CGFloat(liveSettings.touch.nativeTouchJitterThreshold)
         )
+    }
+
+    var currentPingMs: Int? {
+        statsSnapshot.pingMs
+    }
+
+    func bindScumLockpickVisionSensor(_ sensor: ScumLockpickVisionSensor) {
+        videoSink.onLockpickPixelBuffer = { [weak sensor] pixelBuffer in
+            sensor?.ingestPixelBuffer(pixelBuffer)
+        }
     }
 
     func toggleControlsPanel() {
@@ -6154,6 +6168,7 @@ extension NativeStreamPictureInPictureBridge: AVPictureInPictureSampleBufferPlay
 private final class NativeStreamVideoSink: NSObject, RTCVideoRenderer {
     var onFrame: ((Int, CGSize, String) -> Void)?
     var onPictureInPictureFrame: ((RTCVideoFrame) -> Void)?
+    var onLockpickPixelBuffer: ((CVPixelBuffer) -> Void)?
 
     private weak var renderView: NativeStreamRenderView?
     private let lock = NSLock()
@@ -6198,6 +6213,10 @@ private final class NativeStreamVideoSink: NSObject, RTCVideoRenderer {
         target?.renderFrame(frame)
         if let frame {
             onPictureInPictureFrame?(frame)
+            if let onLockpickPixelBuffer,
+               let cvBuffer = (frame.buffer as? RTCCVPixelBuffer)?.pixelBuffer {
+                onLockpickPixelBuffer(cvBuffer)
+            }
         }
         if count <= 3 || count.isMultiple(of: 60) {
             let colorMode = (frame?.buffer as? RTCCVPixelBuffer).map { NativeStreamHDRTransfer.colorMode(in: $0.pixelBuffer) } ?? (frame == nil ? "--" : "8-bit SDR")
