@@ -1623,7 +1623,7 @@ struct ScumArkTouchHUDLayer: View {
                     ScumArkTouchSurfaceRepresentable(store: store, safeInsets: proxy.safeAreaInsets)
                         .ignoresSafeArea()
 
-                    // 2. Top Compact Utility Bar + Collapsible Extra Keys Drawer (hugs top edge cleanly)
+                    // 2. Top Compact Utility Bar + Collapsible Extra Keys Drawer (aligned with OpenNOW top buttons)
                     VStack(spacing: 6) {
                         topUtilityBar
                             .padding(.top, 10)
@@ -1647,15 +1647,13 @@ struct ScumArkTouchHUDLayer: View {
                         Spacer()
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .ignoresSafeArea(.container, edges: .top)
 
                     // 3. Inventory / Map Mode Ergonomic Left Thumb Dock (strictly below top buttons & clear of Dynamic Island)
                     if store.isInventoryMouseMode && !store.isEditingLayout {
                         inventoryLeftDock
                             .padding(.leading, max(12, proxy.safeAreaInsets.leading + 10))
-                            .padding(.top, 56)
+                            .padding(.top, 58)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .ignoresSafeArea(.container, edges: .top)
                     }
 
                     // 4. Layout Editing Bottom Control Bar
