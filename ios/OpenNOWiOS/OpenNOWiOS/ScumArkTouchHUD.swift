@@ -1258,12 +1258,13 @@ final class ScumArkHudStore: ObservableObject {
                     return
                 }
 
-                // Phase 2: 3-Stage Precision Hill-Climb Zoom (6° -> 2.2° -> 0.7°) onto < 1° Gold Sweet Spot!
-                self.autoLockpickStatus = "🎯 Pha 2: Bắt trúng vùng! Khóa tâm Vàng (< 0.8°)..."
+                // Phase 2: 4-Stage Precision Hill-Climb Zoom (6° -> 2.2° -> 0.75° -> 0.37°) onto < 1° Gold Sweet Spot!
+                self.autoLockpickStatus = "🎯 Pha 2: Bắt trúng vùng! Khóa tâm Vàng (< 0.5°)..."
                 let zoomSteps = [
                     max(8, Int((Double(arc) / 30.0).rounded())),   // ~6.0°
                     max(3, Int((Double(arc) / 80.0).rounded())),   // ~2.25°
-                    max(1, Int((Double(arc) / 240.0).rounded()))   // ~0.75° (Gold precision!)
+                    max(2, Int((Double(arc) / 240.0).rounded())),  // ~0.75°
+                    1                                              // ~0.37° (Sub-half-degree Gold precision!)
                 ]
 
                 for stepPx in zoomSteps {
