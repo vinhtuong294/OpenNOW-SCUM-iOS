@@ -550,6 +550,22 @@ final class ScumArkTouchHUDTests: XCTestCase {
             "https://us-california-north.cloudmatchbeta.nvidiagrid.net/",
             "https://us-illinois.cloudmatchbeta.nvidiagrid.net/"
         ])
+
+        // When Japan is heavily congested (queue 180), Nhanh nhất should avoid trapping the user in Japan
+        // and pick California North (189ms, queue 12) over both Japan (180) and high-ping Illinois (248ms)
+        let congestedJapanZones: [PrintedWasteZone] = [
+            PrintedWasteZone(id: "NP-TYO-01", title: "Japan", region: "JP", regionLabel: "Japan",
+                queuePosition: 180, etaMs: 3_600_000, zoneUrl: "https://ap-japan.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 95, isMeasuring: false, regionSuffix: "01"),
+            PrintedWasteZone(id: "NP-SJC6-06", title: "US California North", region: "US", regionLabel: "North America",
+                queuePosition: 12, etaMs: 220_000, zoneUrl: "https://us-california-north.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 189, isMeasuring: false, regionSuffix: "06"),
+            PrintedWasteZone(id: "NP-CHI-02", title: "US Illinois", region: "US", regionLabel: "North America",
+                queuePosition: 4, etaMs: 80_000, zoneUrl: "https://us-illinois.cloudmatchbeta.nvidiagrid.net/",
+                pingMs: 248, isMeasuring: false, regionSuffix: "02")
+        ]
+        let smartPick = rankedFastestPrintedWasteZones(in: congestedJapanZones)
+        XCTAssertEqual(smartPick.first?.id, "NP-SJC6-06", "When Japan has 180 queue, smart routing must pick sub-225ms California North (q=12)")
     }
 
     func testLeastCrowdedServerRankingAndDistinctFallbackSelection() {

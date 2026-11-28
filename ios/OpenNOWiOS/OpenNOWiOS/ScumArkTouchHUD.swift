@@ -1733,7 +1733,7 @@ struct ScumArkTouchHUDLayer: View {
     @ObservedObject var store: ScumArkHudStore
     let streamControlsVisible: Bool
     var statsOverlayVisible: Bool = true
-    var statsPosition: NativeStreamStatsPosition = .right
+    var statsPosition: StreamStatsPosition = .right
     var stretchToFill: Bool = false
     var onToggleStretchToFill: ((Bool) -> Void)? = nil
 

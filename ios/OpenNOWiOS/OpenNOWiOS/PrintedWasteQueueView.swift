@@ -174,9 +174,12 @@ func rankedLeastCrowdedPrintedWasteZones(in zones: [PrintedWasteZone]) -> [Print
     }
 }
 
-/// Ranks distinct GeForce NOW regional routes for lowest real-world latency first while preferring
-/// shorter queues among servers within +40 ms of the best ping (e.g., Japan ~90 ms beats US 248 ms).
-/// Guarantees index 0 (#1 fastest) and index 1 (#2 fallback) point to distinct server hosts.
+/// Ranks distinct GeForce NOW regional routes for best playable experience from Vietnam & globally:
+/// 1. Prefers low-ping servers (<= 135ms, e.g. Japan ~90ms) when their queue is reasonable (<= 45).
+/// 2. If low-ping servers are heavily congested (> 45 queue), prefers shortest-queue servers in the
+///    playable sub-225ms band (e.g. California/France/UK ~190-210ms) instead of trapping the user
+///    in a 150+ queue or routing to 270-310ms nodes.
+/// Guarantees index 0 (#1 best) and index 1 (#2 fallback) point to distinct server hosts.
 func rankedFastestPrintedWasteZones(in zones: [PrintedWasteZone]) -> [PrintedWasteZone] {
     let allowed = zones.filter {
         $0.queuePosition >= 0
@@ -196,31 +199,35 @@ func rankedFastestPrintedWasteZones(in zones: [PrintedWasteZone]) -> [PrintedWas
         }
     }
 
-    if let minPing = bestPerRoute.compactMap(\.pingMs).min() {
-        let lowPingBand = minPing + 40
-        return bestPerRoute.sorted { lhs, rhs in
-            let lp = lhs.pingMs ?? .max
-            let rp = rhs.pingMs ?? .max
-            let lhsInBand = lp <= lowPingBand
-            let rhsInBand = rp <= lowPingBand
-            if lhsInBand != rhsInBand { return lhsInBand }
-            if lhsInBand && rhsInBand {
-                // Within the low-ping band, prefer clearly shorter queue then lower ping
-                if lhs.queuePosition != rhs.queuePosition { return lhs.queuePosition < rhs.queuePosition }
-                if lp != rp { return lp < rp }
-                return lhs.id < rhs.id
+    if bestPerRoute.contains(where: { $0.pingMs != nil }) {
+        func tierAndScore(_ zone: PrintedWasteZone) -> (tier: Int, score: Int, ping: Int, queue: Int) {
+            let ping = zone.pingMs ?? 350
+            let q = zone.queuePosition
+            if ping <= 135 && q <= 45 {
+                // Tier 0: Fast nearby server (e.g. Japan) with manageable queue
+                return (0, q * 2 + ping, ping, q)
             }
-            if lp != rp { return lp < rp }
-            if lhs.queuePosition != rhs.queuePosition { return lhs.queuePosition < rhs.queuePosition }
+            if ping <= 225 {
+                // Tier 1: Playable sub-225ms server (US West / EU West) — strongly favor shorter queue
+                return (1, q * 4 + ping, ping, q)
+            }
+            // Tier 2: High-ping (>225ms) fallback
+            return (2, q * 4 + ping, ping, q)
+        }
+
+        return bestPerRoute.sorted { lhs, rhs in
+            let a = tierAndScore(lhs)
+            let b = tierAndScore(rhs)
+            if a.tier != b.tier { return a.tier < b.tier }
+            if a.score != b.score { return a.score < b.score }
+            if a.ping != b.ping { return a.ping < b.ping }
+            if a.queue != b.queue { return a.queue < b.queue }
             return lhs.id < rhs.id
         }
     }
 
-    // Before TCP pings finish, prefer shortest queue (and Asia-Pacific if tied)
+    // Before TCP pings finish, prefer shortest queue
     return bestPerRoute.sorted { lhs, rhs in
-        let lhsAP = lhs.zoneUrl.lowercased().contains("ap-japan")
-        let rhsAP = rhs.zoneUrl.lowercased().contains("ap-japan")
-        if lhsAP != rhsAP { return lhsAP }
         if lhs.queuePosition != rhs.queuePosition { return lhs.queuePosition < rhs.queuePosition }
         return lhs.id < rhs.id
     }
@@ -643,7 +650,7 @@ struct PrintedWasteQueueView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Text("Mẹo VN: ưu tiên Japan (~90ms), tắt VPN sau khi vào hàng đợi để giảm ping.")
+                Text("Mẹo VN: Nhật vắng thì ~90ms; Nhật đông thì ưu tiên Mỹ Tây/Pháp (~195ms) + tắt VPN sau khi vào hàng.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 if let updatedAt = selectedRoutingZone?.lastUpdated, updatedAt.isFinite {
