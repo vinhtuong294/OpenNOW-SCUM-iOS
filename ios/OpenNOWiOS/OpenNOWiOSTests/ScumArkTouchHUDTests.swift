@@ -453,22 +453,25 @@ final class ScumArkTouchHUDTests: XCTestCase {
         XCTAssertTrue(dragPackets.allSatisfy(\.reliable), "Direct 1:1 finger drag packets must all travel over the reliable channel")
 
         let moveDeltas = dragPackets.compactMap { decodeMouseMoveEvent($0.data) }
-        XCTAssertGreaterThanOrEqual(moveDeltas.count, 4, "Expected corner anchor + teleport + drag waypoint deltas")
-        XCTAssertEqual(moveDeltas[0].dx, -4096, "First packet must anchor cursor to top-left X=0")
-        XCTAssertEqual(moveDeltas[0].dy, -4096, "First packet must anchor cursor to top-left Y=0")
+        XCTAssertFalse(moveDeltas.contains(where: { $0.dx == -4096 || $0.dy == -4096 }), "Normalized direct drag must NEVER emit (-4096, -4096) slams that throw 3D FPS cameras")
+        let absPackets = dragPackets.filter { decodePacketType($0.data) == 5 }
+        XCTAssertGreaterThanOrEqual(absPackets.count, 3, "Direct 1:1 finger drag must emit RI type 5 absolute cursor coordinates")
 
-        let finalStreamX = moveDeltas.dropFirst().reduce(0) { $0 + Int($1.dx) }
-        let finalStreamY = moveDeltas.dropFirst().reduce(0) { $0 + Int($1.dy) }
+        let startStreamX = Int((180.0 / 844.0 * 1600.0).rounded()) // 341
+        let startStreamY = Int((195.0 / 390.0 * 720.0).rounded())  // 360
+        let totalDx = moveDeltas.reduce(0) { $0 + Int($1.dx) }
+        let totalDy = moveDeltas.reduce(0) { $0 + Int($1.dy) }
         let expectedX = Int((520.0 / 844.0 * 1600.0).rounded()) // 986
         let expectedY = Int((260.0 / 390.0 * 720.0).rounded())  // 480
-        XCTAssertEqual(finalStreamX, expectedX, "1:1 finger drag must land on exact target stream X pixel")
-        XCTAssertEqual(finalStreamY, expectedY, "1:1 finger drag must land on exact target stream Y pixel")
+        XCTAssertEqual(startStreamX + totalDx, expectedX, "1:1 finger drag must land on exact target stream X pixel")
+        XCTAssertEqual(startStreamY + totalDy, expectedY, "1:1 finger drag must land on exact target stream Y pixel")
 
-        // 2. Direct Finger Double-Tap Fast-Loot: 2nd tap within 0.38s must NOT bounce to (-4096, -4096)
+        // 2. Direct Finger Double-Tap Fast-Loot: uses pure RI type 5 on 1st tap (zero -4096 slam!) and stays parked on 2nd tap
         sink.reset()
         canvas.simulateDirectFingerTap(at: CGPoint(x: 210, y: 180), now: 100.0)
         let afterFirstTapMoves = sink.packets.compactMap { decodeMouseMoveEvent($0.data) }
-        XCTAssertEqual(afterFirstTapMoves.first?.dx, -4096)
+        XCTAssertTrue(afterFirstTapMoves.isEmpty, "Pure RI type 5 direct tap must emit ZERO relative -4096 mouse slams")
+        XCTAssertEqual(sink.packets.filter { decodePacketType($0.data) == 5 }.count, 1)
 
         let countBeforeSecondTap = sink.packets.count
         canvas.simulateDirectFingerTap(at: CGPoint(x: 212, y: 181), now: 100.16)
@@ -1841,6 +1844,97 @@ final class ScumArkTouchHUDTests: XCTestCase {
         store.toggleInspectDetailsInfo()
         XCTAssertFalse(store.invCtrlActive)
         XCTAssertTrue(store.dispatcher.activeHeldKeyNames.isEmpty)
+
+        try assertAllPacketsValidForNativeNVST(sink.packets)
+    }
+
+    func testArkMobileCameraFeelAndZeroSlamRecovery() async throws {
+        let store = ScumArkHudStore()
+        let (bridge, sink) = makeBridgeAndSink()
+        store.configureForSession(gameTitle: "SCUM", inputBridge: bridge, touchProvisioned: true)
+        store.settings.cleanMinimalHud = true
+        store.settings.arkCameraInertia = true
+        let canvas = ScumArkTouchCanvasView(store: store)
+        canvas.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        canvas.testOverrideSafeAreaInsets = UIEdgeInsets(top: 0, left: 47, bottom: 21, right: 47)
+        canvas.layoutIfNeeded()
+
+        // 1. Wide-open ARK center-right camera swipe canvas (x: 325..635pt) must have ZERO overlapping action buttons!
+        let frames = canvas.renderedButtonFrames
+        XCTAssertEqual(frames.count, 6, "Clean ARK Minimal HUD must render only 6 edge-tucked right pads")
+        let cameraCanvasRect = CGRect(x: 325, y: 60, width: 305, height: 280)
+        for (id, frame) in frames {
+            XCTAssertFalse(
+                frame.intersects(cameraCanvasRect),
+                "Clean ARK button \(id.rawValue) (\(frame)) must stay tucked on outer-right edge outside camera swipe canvas!"
+            )
+        }
+
+        // 2. Single 160pt ARK horizontal thumb swipe -> ~150..240° smooth turn over RELIABLE channel, ZERO attack clicks, ZERO vertical pitch drift!
+        store.syncPlayerHeading(0)
+        sink.reset()
+        canvas.simulateArkCameraSwipe(dxPts: 160, dyPts: 0, steps: 10, withInertia: true)
+        try await Task.sleep(nanoseconds: 420_000_000)
+
+        let arkMoveEvents = sink.packets.compactMap { decodeMouseMoveEvent($0.data) }
+        let totalRawDx = arkMoveEvents.reduce(0) { $0 + Int($1.dx) }
+        let totalRawDy = arkMoveEvents.reduce(0) { $0 + Int($1.dy) }
+        let approxDegrees = Double(totalRawDx) * 0.171
+        XCTAssertGreaterThan(approxDegrees, 150.0, "One 160pt ARK swipe must turn effortlessly >=150° (got \(approxDegrees)°)")
+        XCTAssertLessThan(approxDegrees, 270.0, "One 160pt ARK swipe must stay controlled <270° (got \(approxDegrees)°)")
+        XCTAssertEqual(totalRawDy, 0, "Horizontal ARK swipe must have ZERO vertical top-to-bottom pitch drift")
+        XCTAssertTrue(sink.packets.allSatisfy(\.reliable), "ARK camera rotation must travel over reliable ordered channel (zero UDP stutter!)")
+        let strayMouseDown = sink.packets.filter { decodePacketType($0.data) == 8 }.count
+        XCTAssertEqual(strayMouseDown, 0, "Rotating camera must emit ZERO attack/LMB clicks")
+
+        // 3. Diagonal swipe must apply 0.56x horizon-stabilized vertical damping (no wild top-to-bottom pitch!)
+        sink.reset()
+        canvas.simulateArkCameraSwipe(dxPts: 100, dyPts: 100, steps: 8, withInertia: false)
+        try await Task.sleep(nanoseconds: 220_000_000)
+        let diagEvents = sink.packets.compactMap { decodeMouseMoveEvent($0.data) }
+        let diagDx = abs(diagEvents.reduce(0) { $0 + Int($1.dx) })
+        let diagDy = abs(diagEvents.reduce(0) { $0 + Int($1.dy) })
+        XCTAssertGreaterThan(diagDx, 500)
+        XCTAssertLessThan(Double(diagDy), Double(diagDx) * 0.65, "Vertical pitch must stay damped (~0.56x) relative to horizontal yaw")
+
+        // 4. Automatic Inventory -> FPS exit recovery: if SCUM closes Inventory externally (Esc / hit / walk away),
+        //    watcher sees menu disappear for 3 frames and automatically returns HUD to .fps!
+        func makeFrame(inventoryOpen: Bool) throws -> CVPixelBuffer {
+            var pb: CVPixelBuffer?
+            XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 320, 180, kCVPixelFormatType_32BGRA, nil, &pb), kCVReturnSuccess)
+            let buf = try XCTUnwrap(pb)
+            CVPixelBufferLockBaseAddress(buf, [])
+            defer { CVPixelBufferUnlockBaseAddress(buf, []) }
+            let bpr = CVPixelBufferGetBytesPerRow(buf)
+            let ptr = try XCTUnwrap(CVPixelBufferGetBaseAddress(buf)).assumingMemoryBound(to: UInt8.self)
+            for y in 0..<180 {
+                let ny = Double(y) / 180.0
+                for x in 0..<320 {
+                    let nx = Double(x) / 320.0
+                    var v: UInt8 = 75
+                    if inventoryOpen {
+                        if (nx <= 0.22 && ny >= 0.44) || (nx >= 0.78 && ny >= 0.48) { v = 8 }
+                        if nx >= 0.015 && nx <= 0.115 && ny >= 0.012 && ny <= 0.036 { v = 215 }
+                        if nx >= 0.015 && nx <= 0.115 && ny >= 0.050 && ny <= 0.095 { v = 30 }
+                    }
+                    let o = y * bpr + x * 4
+                    ptr[o] = v; ptr[o + 1] = v; ptr[o + 2] = v; ptr[o + 3] = 255
+                }
+            }
+            return buf
+        }
+
+        store.enterInventoryTouchWithoutKey(autoDetected: true)
+        XCTAssertEqual(store.overlayMode, .inventory)
+        let invFrame = try makeFrame(inventoryOpen: true)
+        let fpsFrame = try makeFrame(inventoryOpen: false)
+        let baseT = ProcessInfo.processInfo.systemUptime
+        store.inventoryWatcher.ingestPixelBuffer(invFrame, now: baseT + 0.35) // Confirm SCUM menu appeared
+        store.inventoryWatcher.ingestPixelBuffer(fpsFrame, now: baseT + 0.75) // Absent #1
+        store.inventoryWatcher.ingestPixelBuffer(fpsFrame, now: baseT + 1.15) // Absent #2
+        store.inventoryWatcher.ingestPixelBuffer(fpsFrame, now: baseT + 1.55) // Absent #3 -> auto-exit!
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(store.overlayMode, .fps, "HUD must automatically return to .fps when SCUM Inventory UI closes externally!")
 
         try assertAllPacketsValidForNativeNVST(sink.packets)
     }

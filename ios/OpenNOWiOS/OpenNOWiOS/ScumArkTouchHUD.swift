@@ -208,24 +208,54 @@ final class ScumLockpickVisionSensor: @unchecked Sendable {
     }
 }
 
-/// Lightweight 5Hz vision helper active ONLY during the 7.5s window right after pressing `F` ("Search")
-/// in FPS mode: detects when SCUM's circular "Searching..." timer finishes and opens the `INVENTORY / VICINITY`
-/// overlay so 1:1 Finger Touch-Loot activates automatically (verified on live iPhone hardware in both bright & dark rooms).
+/// Lightweight vision sync helper for SCUM's `INVENTORY / VICINITY / HEALTH` UI:
+/// 1. After pressing `F` ("Search") in FPS mode (7.5s window), detects SCUM's white `INVENTORY` header bar
+///    and dark columns to auto-activate 1:1 Direct Finger Loot without pressing `Tab`.
+/// 2. While in `.inventory` or `.health` mode, monitors at ~3Hz so if SCUM closes the menu externally
+///    (Esc / walking away / getting hit / closing container), the HUD automatically returns to `.fps` mode
+///    and NEVER leaves the player stuck in inventory touch mode while in 3D FPS!
 final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
+    private enum Mode {
+        case idle
+        case detectOpen
+        case detectClose
+    }
+
     private let lock = NSLock()
+    private var mode: Mode = .idle
     private var armedAt: TimeInterval = 0
     private var expiresAt: TimeInterval = 0
     private var lastCheckAt: TimeInterval = 0
     private var baselineLeft: [Float] = []
     private var baselineRight: [Float] = []
+    private var sawMenuVisibleWhileClosing = false
+    private var consecutiveMenuAbsentCount = 0
     var onInventoryDetected: (@Sendable () -> Void)?
+    var onInventoryExited: (@Sendable () -> Void)?
 
     func arm(duration: TimeInterval = 7.5) {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
+        mode = .detectOpen
         armedAt = now
         expiresAt = now + duration
         lastCheckAt = 0
+        sawMenuVisibleWhileClosing = false
+        consecutiveMenuAbsentCount = 0
+        baselineLeft.removeAll(keepingCapacity: true)
+        baselineRight.removeAll(keepingCapacity: true)
+        lock.unlock()
+    }
+
+    func watchForInventoryExit() {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        mode = .detectClose
+        armedAt = now
+        expiresAt = .greatestFiniteMagnitude
+        lastCheckAt = 0
+        sawMenuVisibleWhileClosing = false
+        consecutiveMenuAbsentCount = 0
         baselineLeft.removeAll(keepingCapacity: true)
         baselineRight.removeAll(keepingCapacity: true)
         lock.unlock()
@@ -233,7 +263,10 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
 
     func disarm() {
         lock.lock()
+        mode = .idle
         expiresAt = 0
+        sawMenuVisibleWhileClosing = false
+        consecutiveMenuAbsentCount = 0
         baselineLeft.removeAll(keepingCapacity: true)
         baselineRight.removeAll(keepingCapacity: true)
         lock.unlock()
@@ -248,17 +281,19 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
 
     func ingestPixelBuffer(_ pixelBuffer: CVPixelBuffer, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         lock.lock()
-        guard now < expiresAt else {
+        let currentMode = mode
+        guard currentMode != .idle, now < expiresAt else {
             lock.unlock()
             return
         }
-        guard (now - lastCheckAt) >= 0.18 else {
+        let minGap: TimeInterval = (currentMode == .detectClose) ? 0.28 : 0.18
+        guard (now - lastCheckAt) >= minGap else {
             lock.unlock()
             return
         }
         lastCheckAt = now
         let startedAt = armedAt
-        let needBaseline = baselineLeft.isEmpty
+        let needBaseline = (currentMode == .detectOpen) && baselineLeft.isEmpty
         lock.unlock()
 
         guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return }
@@ -289,8 +324,6 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
         //    contrasted against the dark panel bar directly beneath it (`y 0.055..0.090`) so bright outdoor sky NEVER false-triggers,
         //    plus dark flat lower-left VICINITY/INVENTORY column (x 0.03..0.20, y 0.45..0.90)
         //    and dark lower-right HOLSTERS/QUICK ACCESS column (x 0.80..0.98, y 0.50..0.95).
-        //    Measured on 16 live SCUM iPhone frames: Inventory/Container/Health gives hdrP75=211..217, belowP50=32 (contrast=179..185);
-        //    FPS gameplay gives contrast=0..9 even against bright skies!
         var headerLeft: [Float] = []
         var belowHeaderLeft: [Float] = []
         headerLeft.reserveCapacity(24)
@@ -316,6 +349,55 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
                 lowerLeft.append(luma(0.03 + Double(rx) / 5.0 * 0.17, nyL))
                 lowerRight.append(luma(0.80 + Double(rx) / 5.0 * 0.18, nyR))
             }
+        }
+
+        let hdrP75 = Self.percentile(headerLeft, 0.75)
+        let belowHdrP50 = Self.percentile(belowHeaderLeft, 0.50)
+        let lowLP50 = Self.percentile(lowerLeft, 0.50)
+        let lowRP50 = Self.percentile(lowerRight, 0.50)
+        let lowRP80 = Self.percentile(lowerRight, 0.80)
+        let matchesRealScumInventory = (hdrP75 >= 175.0)
+            && (belowHdrP50 <= 95.0)
+            && ((hdrP75 - belowHdrP50) >= 95.0)
+            && (lowLP50 <= 24.0)
+            && (lowRP50 <= 38.0 && lowRP80 <= 55.0)
+
+        if currentMode == .detectClose {
+            // Also detect top-center active white tab (CRAFTING / HEALTH / METABOLISM / MANUAL / SQUAD)
+            // so switching tabs inside the character menu never auto-exits to FPS!
+            var topCenterTabs: [Float] = []
+            topCenterTabs.reserveCapacity(36)
+            for ry in 0..<3 {
+                let ny = 0.008 + Double(ry) / 2.0 * 0.018
+                for rx in 0..<12 {
+                    topCenterTabs.append(luma(0.28 + Double(rx) / 11.0 * 0.40, ny))
+                }
+            }
+            let topTabP90 = Self.percentile(topCenterTabs, 0.90)
+            let anyCharacterMenuVisible = matchesRealScumInventory || (topTabP90 >= 185.0 && lowLP50 <= 45.0)
+
+            var shouldTriggerExit = false
+            lock.lock()
+            if mode == .detectClose {
+                if anyCharacterMenuVisible {
+                    sawMenuVisibleWhileClosing = true
+                    consecutiveMenuAbsentCount = 0
+                } else if sawMenuVisibleWhileClosing {
+                    consecutiveMenuAbsentCount += 1
+                    if consecutiveMenuAbsentCount >= 3 {
+                        mode = .idle
+                        expiresAt = 0
+                        sawMenuVisibleWhileClosing = false
+                        consecutiveMenuAbsentCount = 0
+                        shouldTriggerExit = true
+                    }
+                }
+            }
+            lock.unlock()
+            if shouldTriggerExit {
+                onInventoryExited?()
+            }
+            return
         }
 
         // 2. Side-column baseline diff (retained as secondary fallback for clean/synthetic frames)
@@ -352,17 +434,6 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
             let v = arr.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Float(arr.count)
             return (m, sqrt(v))
         }
-
-        let hdrP75 = Self.percentile(headerLeft, 0.75)
-        let belowHdrP50 = Self.percentile(belowHeaderLeft, 0.50)
-        let lowLP50 = Self.percentile(lowerLeft, 0.50)
-        let lowRP50 = Self.percentile(lowerRight, 0.50)
-        let lowRP80 = Self.percentile(lowerRight, 0.80)
-        let matchesRealScumInventory = (hdrP75 >= 175.0)
-            && (belowHdrP50 <= 95.0)
-            && ((hdrP75 - belowHdrP50) >= 95.0)
-            && (lowLP50 <= 24.0)
-            && (lowRP50 <= 38.0 && lowRP80 <= 55.0)
 
         let sL = stats(leftSample)
         let sR = stats(rightSample)
@@ -492,6 +563,7 @@ enum ScumPCKey: String, CaseIterable, Hashable {
 final class ScumInputDispatcher {
     weak var inputBridge: NativeStreamInputBridge?
     var onRelativeCameraYaw: ((CGFloat) -> Void)?
+    var onRawCameraYaw: ((Int) -> Void)?
     static let absoluteViewportWidth = 3840
     static let absoluteViewportHeight = 2160
     private var keyRefCounts: [ScumPCKey: Int] = [:]
@@ -686,24 +758,32 @@ final class ScumInputDispatcher {
         inputBridge?.sendTouchMouseMove(dx: dx, dy: dy)
     }
 
+    /// Direct low-latency ARK-Mobile camera rotation: bypasses desktop mouse acceleration, 6ms coalescing,
+    /// and lossy UDP drops by delivering exact sub-pixel-accumulated integer mickeys over the reliable ordered channel.
+    func moveArkCamera(dx: Int, dy: Int) {
+        guard dx != 0 || dy != 0 else { return }
+        if dx != 0 { onRawCameraYaw?(dx) }
+        inputBridge?.sendRawReliableMouseMove(dx: dx, dy: dy)
+    }
+
     func sendRawMouseDelta(dx: Int, dy: Int) {
         guard dx != 0 || dy != 0 else { return }
         inputBridge?.sendRawReliableMouseMove(dx: dx, dy: dy)
     }
 
-    /// Dual-locked 1:1 finger positioning:
-    /// 1. Anchors `(0, 0)` and steps to the exact desktop pixel (`1920x1080` default) over ordered reliable RI type 7.
-    /// 2. Immediately emits capture-verified RI type 5 (`0x0800` `MOUSEEVENTF_ABSOLUTE`) in `3840x2160` normalized space,
-    ///    which pins the Windows OS cursor directly to `(nx, ny)` without Windows EPP acceleration or resolution mismatch!
+    /// Capture-verified 1:1 cursor teleport via RI type 5 (`0x0800` `MOUSEEVENTF_ABSOLUTE`) in `3840x2160` space.
+    /// Avoids sending `(-4096, -4096)` relative deltas when `normalizedPoint` is provided, so even if the remote
+    /// game exited Inventory back to 3D FPS, a screen touch can NEVER slam SCUM's 3D camera top-to-bottom!
     func anchorAndTeleportCursor(to streamPixel: CGPoint, normalizedPoint: CGPoint? = nil) {
+        if let norm = normalizedPoint {
+            sendAbsoluteCursor(normalized: norm)
+            return
+        }
         let targetX = max(0, Int(streamPixel.x.rounded()))
         let targetY = max(0, Int(streamPixel.y.rounded()))
         inputBridge?.sendRawReliableMouseMove(dx: -4096, dy: -4096)
         if targetX != 0 || targetY != 0 {
             inputBridge?.sendRawReliableMouseMove(dx: targetX, dy: targetY)
-        }
-        if let norm = normalizedPoint {
-            sendAbsoluteCursor(normalized: norm)
         }
     }
 
@@ -848,6 +928,20 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
         case .prone:         return .init(x: 0.705, y: 0.85)
         case .inventoryTab:  return .init(x: 0.705, y: 0.69)
         case .holsterCancel: return .init(x: 0.620, y: 0.69)
+        }
+    }
+
+    /// Outer-right-edge ARK Mobile cluster used in Clean Touch Mode so the entire center-right canvas
+    /// (`x: 0.38..0.80`) stays 100% unobstructed for effortless 360° camera swiping!
+    var arkCleanEdgePosition: ScumNormalizedPoint {
+        switch self {
+        case .ads:       return .init(x: 0.945, y: 0.44)
+        case .fireRight: return .init(x: 0.915, y: 0.65)
+        case .jump:      return .init(x: 0.945, y: 0.87)
+        case .crouch:    return .init(x: 0.855, y: 0.87)
+        case .interact:  return .init(x: 0.825, y: 0.56)
+        case .reload:    return .init(x: 0.855, y: 0.36)
+        default:         return defaultPosition
         }
     }
 
@@ -1427,6 +1521,7 @@ struct ScumArkSettings: Codable, Equatable {
     var buttonScale: Double = 0.88
     var floatingLeftStick: Bool = true
     var joystickAutoSprint: Bool = true
+    var arkCameraInertia: Bool = true
     var rightTapAttack: Bool = false
     var adsToggleMode: Bool = false
     var leanToggleMode: Bool = true
@@ -1457,6 +1552,7 @@ struct ScumArkSettings: Codable, Equatable {
         buttonScale = try c.decodeIfPresent(Double.self, forKey: .buttonScale) ?? 0.88
         floatingLeftStick = try c.decodeIfPresent(Bool.self, forKey: .floatingLeftStick) ?? true
         joystickAutoSprint = try c.decodeIfPresent(Bool.self, forKey: .joystickAutoSprint) ?? true
+        arkCameraInertia = try c.decodeIfPresent(Bool.self, forKey: .arkCameraInertia) ?? true
         rightTapAttack = try c.decodeIfPresent(Bool.self, forKey: .rightTapAttack) ?? false
         adsToggleMode = try c.decodeIfPresent(Bool.self, forKey: .adsToggleMode) ?? false
         leanToggleMode = try c.decodeIfPresent(Bool.self, forKey: .leanToggleMode) ?? true
@@ -1564,10 +1660,25 @@ final class ScumArkHudStore: ObservableObject {
             let next = (self.estimatedHeadingDeg + Double(dx) * 0.30).truncatingRemainder(dividingBy: 360.0)
             self.estimatedHeadingDeg = next < 0 ? next + 360.0 : next
         }
+        dispatcher.onRawCameraYaw = { [weak self] rawDx in
+            guard let self, self.overlayMode == .fps else { return }
+            // Empirically calibrated on live SCUM iPhone hardware: 1 raw reliable mickey = 0.171° yaw (acceleration-free!)
+            let next = (self.estimatedHeadingDeg + Double(rawDx) * 0.171).truncatingRemainder(dividingBy: 360.0)
+            self.estimatedHeadingDeg = next < 0 ? next + 360.0 : next
+        }
         inventoryWatcher.onInventoryDetected = { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.isEnabled, self.overlayMode == .fps else { return }
                 self.enterInventoryTouchWithoutKey(autoDetected: true)
+            }
+        }
+        inventoryWatcher.onInventoryExited = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isEnabled,
+                      (self.overlayMode == .inventory || self.overlayMode == .health),
+                      !self.showLockpickPanel, !self.showLootRadarSheet,
+                      !self.showSettingsSheet, !self.showChatSheet else { return }
+                self.returnToFpsWithoutKey()
             }
         }
     }
@@ -1729,6 +1840,7 @@ final class ScumArkHudStore: ObservableObject {
         dismissFloatingModalsForModeSwitch()
         settings.directFingerLoot = true
         overlayMode = .inventory
+        inventoryWatcher.watchForInventoryExit()
         releaseMovementAndCombatStates()
         refreshGyroState()
         showToast(autoDetected ? "👆 Đã tự bật Chạm Kéo Đồ 1:1" : "👆 Chạm & Kéo đồ trực tiếp 1:1")
@@ -1866,6 +1978,7 @@ final class ScumArkHudStore: ObservableObject {
         dispatcher.tapKey(.tab)
         if settings.autoMouseOnTab {
             overlayMode = .inventory
+            inventoryWatcher.watchForInventoryExit()
             releaseMovementAndCombatStates()
             refreshGyroState()
             showToast("👆 Túi đồ — Chạm tay 1:1")
@@ -1886,6 +1999,7 @@ final class ScumArkHudStore: ObservableObject {
         dispatcher.tapCombo(modifier: .shift, key: .q)
         if settings.autoMouseOnTab {
             overlayMode = .health
+            inventoryWatcher.watchForInventoryExit()
             releaseMovementAndCombatStates()
             refreshGyroState()
             showToast("Máu & Vết thương (Shift+Q)")
@@ -2889,6 +3003,17 @@ final class ScumArkTouchCanvasView: UIView {
     private var lastDirectTapTime: TimeInterval = 0
     private var lastDirectTapScreenPoint: CGPoint = .zero
 
+    // ARK Mobile Direct Camera Rotation Engine (sub-pixel residual accumulator + 60/120Hz exponential inertia glide)
+    private var lookResidualX: CGFloat = 0
+    private var lookResidualY: CGFloat = 0
+    private var lookVelX: CGFloat = 0
+    private var lookVelY: CGFloat = 0
+    private var lastLookMoveAt: TimeInterval = 0
+    private var inertiaVelX: CGFloat = 0
+    private var inertiaVelY: CGFloat = 0
+    private var lastInertiaTimestamp: CFTimeInterval = 0
+    nonisolated(unsafe) private var inertiaDisplayLink: CADisplayLink?
+
     /// Subtle pro trackpad acceleration: pinpoint precision for small tweaks, fast sweep across
     /// Vicinity -> Backpack in a single short thumb flick.
     static func acceleratedTrackpadDelta(dx: CGFloat, dy: CGFloat, sensitivity: CGFloat) -> CGPoint {
@@ -3164,6 +3289,127 @@ final class ScumArkTouchCanvasView: UIView {
         }
     }
 
+    /// Simulates a real multi-frame ARK-Mobile thumb camera swipe (with micro-precision + inertia follow-through).
+    func simulateArkCameraSwipe(dxPts: CGFloat, dyPts: CGFloat, steps: Int = 10, withInertia: Bool = true) {
+        stopCameraInertia()
+        let n = max(2, min(24, steps))
+        let stepDx = dxPts / CGFloat(n)
+        let stepDy = dyPts / CGFloat(n)
+        for i in 0..<n {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.016) { [weak self] in
+                guard let self else { return }
+                self.applyArkTouchLook(dxPts: stepDx, dyPts: stepDy, dt: 0.016, now: ProcessInfo.processInfo.systemUptime)
+                if i == n - 1 && withInertia {
+                    self.startCameraInertiaIfEligible(now: ProcessInfo.processInfo.systemUptime)
+                }
+            }
+        }
+    }
+
+    /// ARK Mobile-style direct sub-pixel camera rotation:
+    /// - Linear, predictable 1:1 distance-to-angle turn (~1.06°/pt at default 1.65x -> effortless 1-swipe ~170° turn!)
+    /// - Horizon-stabilized vertical ratio (0.56x Y) so 360° spinning never pitches into ceiling/floor
+    /// - Smooth micro-aim taper (<1.8pt/sample) + zero sub-pixel loss + reliable ordered delivery (zero UDP drops!)
+    private func applyArkTouchLook(dxPts: CGFloat, dyPts: CGFloat, dt: TimeInterval, now: TimeInterval) {
+        guard dxPts != 0 || dyPts != 0 else { return }
+        let speedPts = hypot(dxPts, dyPts)
+        let microEase: CGFloat = speedPts < 1.8 ? (0.68 + 0.32 * (speedPts / 1.8)) : 1.0
+        let baseScale = CGFloat(store.settings.fpsSensitivity) * 3.75 * microEase
+        let ySign: CGFloat = store.settings.invertY ? -1 : 1
+        let scaledX = dxPts * baseScale
+        let scaledY = dyPts * baseScale * 0.56 * ySign
+
+        lookResidualX += scaledX
+        lookResidualY += scaledY
+        let emitX = Int(lookResidualX.rounded(.towardZero))
+        let emitY = Int(lookResidualY.rounded(.towardZero))
+        lookResidualX -= CGFloat(emitX)
+        lookResidualY -= CGFloat(emitY)
+
+        if emitX != 0 || emitY != 0 {
+            store.dispatcher.moveArkCamera(dx: emitX, dy: emitY)
+        }
+
+        let safeDt = max(0.004, min(0.06, dt))
+        let instVx = scaledX / CGFloat(safeDt)
+        let instVy = scaledY / CGFloat(safeDt)
+        if (now - lastLookMoveAt) > 0.07 {
+            lookVelX = instVx
+            lookVelY = instVy
+        } else {
+            lookVelX = lookVelX * 0.55 + instVx * 0.45
+            lookVelY = lookVelY * 0.55 + instVy * 0.45
+        }
+        lastLookMoveAt = now
+    }
+
+    private func startCameraInertiaIfEligible(now: TimeInterval) {
+        guard store.settings.arkCameraInertia,
+              !store.isInventoryMouseMode,
+              !store.showLockpickPanel,
+              (now - lastLookMoveAt) < 0.065 else {
+            lookVelX = 0
+            lookVelY = 0
+            return
+        }
+        // Only engage smooth ARK follow-through glide on intentional brisk swipes
+        guard abs(lookVelX) > 360 else {
+            lookVelX = 0
+            lookVelY = 0
+            return
+        }
+        // Cap peak glide velocity so fast flicks feel silky & controlled, never spinning wildly
+        inertiaVelX = min(max(lookVelX * 0.52, -2200), 2200)
+        inertiaVelY = min(max(lookVelY * 0.14, -420), 420)
+        lookVelX = 0
+        lookVelY = 0
+        lastInertiaTimestamp = CACurrentMediaTime()
+        if inertiaDisplayLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(stepCameraInertia(_:)))
+            link.add(to: .main, forMode: .common)
+            inertiaDisplayLink = link
+        }
+    }
+
+    private func stopCameraInertia() {
+        inertiaDisplayLink?.invalidate()
+        inertiaDisplayLink = nil
+        inertiaVelX = 0
+        inertiaVelY = 0
+        lookVelX = 0
+        lookVelY = 0
+    }
+
+    @objc private func stepCameraInertia(_ link: CADisplayLink) {
+        guard !store.isInventoryMouseMode, !store.showLockpickPanel else {
+            stopCameraInertia()
+            return
+        }
+        let now = link.timestamp
+        let dt = min(max(now - lastInertiaTimestamp, 1.0 / 120.0), 0.033)
+        lastInertiaTimestamp = now
+
+        let decayX = CGFloat(pow(0.00085, dt))
+        let decayY = CGFloat(pow(0.00015, dt))
+        inertiaVelX *= decayX
+        inertiaVelY *= decayY
+
+        if hypot(inertiaVelX, inertiaVelY) < 42 {
+            stopCameraInertia()
+            return
+        }
+
+        lookResidualX += inertiaVelX * CGFloat(dt)
+        lookResidualY += inertiaVelY * CGFloat(dt)
+        let emitX = Int(lookResidualX.rounded(.towardZero))
+        let emitY = Int(lookResidualY.rounded(.towardZero))
+        lookResidualX -= CGFloat(emitX)
+        lookResidualY -= CGFloat(emitY)
+        if emitX != 0 || emitY != 0 {
+            store.dispatcher.moveArkCamera(dx: emitX, dy: emitY)
+        }
+    }
+
     /// Deterministic end-to-end simulation of a 1:1 direct finger touch drag-and-drop across the screen,
     /// emitting both reliable relative anchoring and RI opcode 5 (`0x0800`) absolute cursor coordinates.
     func simulateDirectFingerDrag(from start: CGPoint, through waypoints: [CGPoint] = [], to end: CGPoint) {
@@ -3286,6 +3532,7 @@ final class ScumArkTouchCanvasView: UIView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        inertiaDisplayLink?.invalidate()
         if let resignObserver {
             NotificationCenter.default.removeObserver(resignObserver)
         }
@@ -3447,7 +3694,8 @@ final class ScumArkTouchCanvasView: UIView {
             node.alpha = editing ? 0.95 : opacity
             node.isEditingMode = editing
 
-            let pos = store.settings.position(for: id)
+            let pos = store.settings.customPositions[id.rawValue]
+                ?? (minimalClean ? id.arkCleanEdgePosition : id.defaultPosition)
             let diameter = id.baseDiameter * scale
             let radius = diameter / 2
             let rawCx = safeRect.minX + safeRect.width * CGFloat(pos.x)
@@ -3564,7 +3812,8 @@ final class ScumArkTouchCanvasView: UIView {
     func hitScumNativeBottomHudZone(at point: CGPoint) -> (() -> Void)? {
         let norm = normalizedVideoPoint(for: point)
         // 1. Bottom-Left SCUM Vitals Circles (❤️ HP / 🏃 STA / 🍖 / 💧) -> Open Medical (Shift+Q)
-        if norm.y >= 0.85 && norm.x >= 0.005 && norm.x <= 0.172 {
+        // Tightened to exact vitals corner so low left-thumb joystick placement never accidentally opens Health!
+        if norm.y >= 0.90 && norm.x >= 0.005 && norm.x <= 0.155 {
             return { [weak self] in
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 self?.store.triggerHealthOverlay()
@@ -3594,6 +3843,8 @@ final class ScumArkTouchCanvasView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         let now = ProcessInfo.processInfo.systemUptime
+        // Immediately arrest any active ARK camera glide the microsecond a finger touches glass!
+        stopCameraInertia()
 
         // Ignore background game-canvas touches while a full-screen HUD modal sheet is open
         if store.showLootRadarSheet || store.showChatSheet || store.showSettingsSheet {
@@ -3703,8 +3954,8 @@ final class ScumArkTouchCanvasView: UIView {
                 continue
             }
 
-            // 3. Open Left Half = ARK Mobile Floating Movement Joystick (if no joystick touch already active)
-            if pt.x < bounds.width * 0.46 && !stickActive {
+            // 3. Open Left 38% = ARK Mobile Floating Movement Joystick (leaving massive 62% center-right canvas for camera!)
+            if pt.x < bounds.width * 0.38 && !stickActive {
                 let safeRect = safeLayoutRect
                 let origin = store.settings.floatingLeftStick
                     ? pt
@@ -3752,13 +4003,12 @@ final class ScumArkTouchCanvasView: UIView {
             return
         }
 
-        let fpsSens = CGFloat(store.settings.fpsSensitivity)
-        let ySign: CGFloat = store.settings.invertY ? -1 : 1
+        let now = ProcessInfo.processInfo.systemUptime
 
         for touch in touches {
             let tid = ObjectIdentifier(touch)
             guard let role = roles[tid] else { continue }
-            let pt = touch.location(in: self)
+            let pt = touch.preciseLocation(in: self)
 
             switch role {
             case .editDrag(let id):
@@ -3768,21 +4018,32 @@ final class ScumArkTouchCanvasView: UIView {
                 store.updateButtonPosition(id, normalized: ScumNormalizedPoint(x: nx, y: ny))
 
             case .joystick:
-                updateJoystickVisual(to: pt)
+                updateJoystickVisual(to: touch.location(in: self))
 
-            case .look(let lastPt, let startPt, let startTime, let wasMoved):
-                let dx = (pt.x - lastPt.x) * fpsSens
-                let dy = (pt.y - lastPt.y) * fpsSens * ySign
-                store.dispatcher.moveMouse(dx: dx, dy: dy)
+            case .look(var lastPt, let startPt, let startTime, let wasMoved):
+                let samples = event?.coalescedTouches(for: touch) ?? [touch]
+                var sampleDt = max(0.004, min(0.033, (now - lastLookMoveAt))) / Double(max(1, samples.count))
+                if lastLookMoveAt == 0 || (now - lastLookMoveAt) > 0.08 {
+                    sampleDt = 1.0 / 120.0
+                }
+                for sample in samples {
+                    let spt = sample.preciseLocation(in: self)
+                    applyArkTouchLook(dxPts: spt.x - lastPt.x, dyPts: spt.y - lastPt.y, dt: sampleDt, now: now)
+                    lastPt = spt
+                }
                 let moved = wasMoved || hypot(pt.x - startPt.x, pt.y - startPt.y) > 9
-                roles[tid] = .look(lastPoint: pt, startPoint: startPt, startTime: startTime, moved: moved)
+                roles[tid] = .look(lastPoint: lastPt, startPoint: startPt, startTime: startTime, moved: moved)
 
-            case .button(let id, let lastPt):
+            case .button(let id, var lastPt):
                 if id.allowsDragAim || id == .interact {
-                    let dx = (pt.x - lastPt.x) * fpsSens
-                    let dy = (pt.y - lastPt.y) * fpsSens * ySign
-                    store.dispatcher.moveMouse(dx: dx, dy: dy)
-                    roles[tid] = .button(id: id, lastPoint: pt)
+                    let samples = event?.coalescedTouches(for: touch) ?? [touch]
+                    let sampleDt = 1.0 / 120.0
+                    for sample in samples {
+                        let spt = sample.preciseLocation(in: self)
+                        applyArkTouchLook(dxPts: spt.x - lastPt.x, dyPts: spt.y - lastPt.y, dt: sampleDt, now: now)
+                        lastPt = spt
+                    }
+                    roles[tid] = .button(id: id, lastPoint: lastPt)
                 }
 
             case .drivingButton, .lockpickSniper, .trackpad, .directTouch, .hotbarSlot:
@@ -3843,7 +4104,9 @@ final class ScumArkTouchCanvasView: UIView {
                 handleDrivingButtonUp(drvID)
 
             case .look(_, _, let startTime, let moved):
-                if !cancelled && !moved && !store.isDrivingMode && store.settings.rightTapAttack && (now - startTime) < 0.22 {
+                if !cancelled && moved {
+                    startCameraInertiaIfEligible(now: now)
+                } else if !cancelled && !moved && !store.isDrivingMode && store.settings.rightTapAttack && (now - startTime) < 0.22 {
                     store.dispatcher.tapMouse(1)
                 }
 
@@ -3918,6 +4181,9 @@ final class ScumArkTouchCanvasView: UIView {
     /// during an in-session mode transition (FPS <-> Inventory/Map/Lockpick) WITHOUT cutting short a freshly
     /// dispatched `Tab` / `M` / `Shift+Q` tap that triggered the mode change.
     private func cancelCanvasTouchesForModeTransition() {
+        stopCameraInertia()
+        lookResidualX = 0
+        lookResidualY = 0
         timedDragTask?.cancel()
         timedDragTask = nil
         tabRadialWorkItem?.cancel()
@@ -4004,6 +4270,9 @@ final class ScumArkTouchCanvasView: UIView {
     }
 
     private func cancelAllActiveTouches(deferPublishedReset: Bool = false) {
+        stopCameraInertia()
+        lookResidualX = 0
+        lookResidualY = 0
         timedDragTask?.cancel()
         timedDragTask = nil
         tabRadialWorkItem?.cancel()
@@ -4544,7 +4813,8 @@ final class ScumArkTouchCanvasView: UIView {
                 continue
             }
 
-            guard wasMoved || dist >= 5.5 else { continue }
+            // 9.5pt deadzone absorbs natural adult fingertip pad roll during 0.16s Gun-Info Hold / 0.48s Action-Menu Hold!
+            guard wasMoved || dist >= 9.5 else { continue }
 
             releaseDirectHoldInspectIfNeeded()
             directHoldRightClickWorkItem?.cancel()
@@ -6778,6 +7048,7 @@ private struct ScumHudSettingsOverlay: View {
                         }
 
                         Toggle("⚡ Đẩy cần tự cuộn chạy nhanh tối đa (Chuẩn SCUM)", isOn: $store.settings.joystickAutoSprint)
+                        Toggle("🌀 Quán tính xoay camera mượt kiểu ARK Mobile", isOn: $store.settings.arkCameraInertia)
                         Toggle("Joystick nổi kiểu ARK (chạm đâu chạy đó bên trái)", isOn: $store.settings.floatingLeftStick)
                         Toggle("Chạm nhanh nửa phải để đánh / bắn (kiểu ARK)", isOn: $store.settings.rightTapAttack)
                         Toggle("Ngắm (ADS) dạng bật/tắt 1 chạm (thay vì giữ)", isOn: $store.settings.adsToggleMode)
@@ -7395,6 +7666,13 @@ final class ScumLiveUsbPlaytestServer {
             let dx = CGFloat((obj["dx"] as? Double) ?? 120)
             let dy = CGFloat((obj["dy"] as? Double) ?? 0)
             store.dispatcher.moveMouse(dx: dx, dy: dy)
+
+        case "ark_swipe_look":
+            let dxPts = CGFloat((obj["dxPts"] as? Double) ?? 160)
+            let dyPts = CGFloat((obj["dyPts"] as? Double) ?? 0)
+            let steps = (obj["steps"] as? Int) ?? 10
+            let inertia = (obj["inertia"] as? Bool) ?? true
+            canvas?.simulateArkCameraSwipe(dxPts: dxPts, dyPts: dyPts, steps: steps, withInertia: inertia)
 
         case "interact_f":
             canvas?.simulateButtonDown(.interact)

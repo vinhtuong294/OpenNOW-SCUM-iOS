@@ -1419,9 +1419,10 @@ final class NativeStreamInputBridge {
         mouseFlushScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.006) { [weak self] in
             guard let self else { return }
-            let dx = Int(self.mouseAccumulator.x.rounded())
-            let dy = Int(self.mouseAccumulator.y.rounded())
-            self.mouseAccumulator = .zero
+            let dx = Int(self.mouseAccumulator.x.rounded(.towardZero))
+            let dy = Int(self.mouseAccumulator.y.rounded(.towardZero))
+            self.mouseAccumulator.x -= CGFloat(dx)
+            self.mouseAccumulator.y -= CGFloat(dy)
             self.mouseFlushScheduled = false
             guard dx != 0 || dy != 0 else { return }
             self.sink?.sendPartiallyReliableInput(self.encoder.encodeMouseMove(dx: dx, dy: dy))
