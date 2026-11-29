@@ -1704,20 +1704,108 @@ final class ScumArkTouchHUDTests: XCTestCase {
         XCTAssertFalse(turnRight.onTrack)
         XCTAssertTrue(turnRight.text.contains("QUAY PHẢI 90°"), "Got: \(turnRight.text)")
 
-        // Player swipes right-thumb camera right (+90° / 0.165 deg-per-mickey ≈ 545 mickeys)
-        store.dispatcher.moveMouse(dx: 545, dy: 0)
+        // Player swipes right-thumb camera right (+90° / 0.30 deg-per-mickey = 300 mickeys, calibrated on live iPhone!)
+        store.dispatcher.moveMouse(dx: 300, dy: 0)
         let onTarget = store.turnGuidance(toward: 90)
         XCTAssertTrue(onTarget.onTrack, "Heading ~90° toward 90° target must report onTrack! Got: \(onTarget.text)")
         XCTAssertTrue(onTarget.text.contains("ĐÚNG HƯỚNG"), "Got: \(onTarget.text)")
 
-        // Player turns further right to ~135° (+45° / 0.165 ≈ 273 mickeys) -> HUD tells them to turn back LEFT ~45°!
-        store.dispatcher.moveMouse(dx: 273, dy: 0)
+        // Player turns further right to ~135° (+45° / 0.30 = 150 mickeys) -> HUD tells them to turn back LEFT ~45°!
+        store.dispatcher.moveMouse(dx: 150, dy: 0)
         let turnLeft = store.turnGuidance(toward: 90)
         XCTAssertFalse(turnLeft.onTrack)
         XCTAssertTrue(turnLeft.text.contains("QUAY TRÁI"), "Got: \(turnLeft.text)")
 
         store.releaseAllInputs()
         try await Task.sleep(nanoseconds: 80_000_000)
+        try assertAllPacketsValidForNativeNVST(sink.packets)
+    }
+
+    func testRealScumHeaderWatcherAndFastTouchSafety() async throws {
+        let store = ScumArkHudStore()
+        let sink = MockInputSink()
+        let bridge = NativeStreamInputBridge(sink: sink)
+        store.configureForSession(gameTitle: "SCUM", inputBridge: bridge, touchProvisioned: true)
+        let canvas = ScumArkTouchCanvasView(store: store)
+        canvas.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        canvas.testOverrideSafeAreaInsets = UIEdgeInsets(top: 0, left: 47, bottom: 21, right: 47)
+        canvas.layoutIfNeeded()
+
+        func makeSyntheticScumFrame(whiteHeader: Bool, brightItems: Bool, darkSides: Bool, brightSky: Bool = false) throws -> CVPixelBuffer {
+            var pb: CVPixelBuffer?
+            XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 320, 180, kCVPixelFormatType_32BGRA, nil, &pb), kCVReturnSuccess)
+            let buf = try XCTUnwrap(pb)
+            CVPixelBufferLockBaseAddress(buf, [])
+            defer { CVPixelBufferUnlockBaseAddress(buf, []) }
+            let bpr = CVPixelBufferGetBytesPerRow(buf)
+            let ptr = try XCTUnwrap(CVPixelBufferGetBaseAddress(buf)).assumingMemoryBound(to: UInt8.self)
+            for y in 0..<180 {
+                let ny = Double(y) / 180.0
+                for x in 0..<320 {
+                    let nx = Double(x) / 320.0
+                    var v: UInt8 = 18 // dark barracks interior
+                    if brightSky && ny < 0.35 { v = 220 }
+                    if darkSides && ((nx <= 0.22 && ny >= 0.44) || (nx >= 0.78 && ny >= 0.48)) { v = 8 }
+                    // Realistic bright gear icons in top-left y: 0.16..0.42 (high variance that broke old watcher!)
+                    if brightItems && nx >= 0.03 && nx <= 0.20 && ny >= 0.16 && ny <= 0.42 {
+                        v = ((x + y) % 2 == 0) ? 165 : 22
+                    }
+                    // Real SCUM white INVENTORY tab header strip
+                    if whiteHeader && nx >= 0.015 && nx <= 0.115 && ny >= 0.012 && ny <= 0.036 {
+                        v = 215
+                    }
+                    let o = y * bpr + x * 4
+                    ptr[o] = v; ptr[o + 1] = v; ptr[o + 2] = v; ptr[o + 3] = 255
+                }
+            }
+            return buf
+        }
+
+        // 1. Dark room FPS frame & bright sky FPS frame must NEVER false-trigger container watcher
+        store.armPostInteractContainerHelper()
+        let t0 = ProcessInfo.processInfo.systemUptime
+        let darkRoom = try makeSyntheticScumFrame(whiteHeader: false, brightItems: false, darkSides: true)
+        let brightSky = try makeSyntheticScumFrame(whiteHeader: false, brightItems: false, darkSides: false, brightSky: true)
+        store.inventoryWatcher.ingestPixelBuffer(darkRoom, now: t0 + 0.05)
+        store.inventoryWatcher.ingestPixelBuffer(darkRoom, now: t0 + 0.30)
+        store.inventoryWatcher.ingestPixelBuffer(brightSky, now: t0 + 0.55)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(store.overlayMode, .fps, "FPS dark/bright frames must not false-trigger inventory mode")
+
+        // 2. Real SCUM Inventory screen appearing in a DARK room (low diffL + high icon variance!) MUST trigger!
+        let realScumInvInDarkRoom = try makeSyntheticScumFrame(whiteHeader: true, brightItems: true, darkSides: true)
+        store.inventoryWatcher.ingestPixelBuffer(realScumInvInDarkRoom, now: t0 + 0.85)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(store.overlayMode, .inventory, "Real SCUM white INVENTORY header + dark lower columns must auto-switch even in a dark room")
+
+        // 3. Fast flick timed drag (85ms) + rapid tap must leave zero stuck mouse buttons
+        sink.reset()
+        canvas.simulateTimedDirectFingerDrag(
+            from: CGPoint(x: 310, y: 120),
+            to: CGPoint(x: 610, y: 120),
+            durationMs: 85,
+            steps: 4
+        )
+        try await Task.sleep(nanoseconds: 220_000_000)
+        XCTAssertTrue(store.dispatcher.activeHeldMouseButtons.isEmpty, "Fast 85ms timed drag must release LMB cleanly")
+        XCTAssertFalse(canvas.isDirectDragActive)
+
+        // 4. Fast multi-touch race: sprint joystick + fire -> instant Tab open must NOT leak W/LMB OR drop Tab!
+        store.returnToFpsWithoutKey()
+        canvas.syncFromStore()
+        sink.reset()
+        canvas.simulateJoystickDrag(origin: CGPoint(x: 170, y: 280), to: CGPoint(x: 170, y: 210))
+        canvas.simulateButtonDown(.fireRight)
+        XCTAssertTrue(canvas.isStickActive)
+        store.triggerInventoryTab(ignoreDebounce: true)
+        canvas.syncFromStore()
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(store.overlayMode, .inventory)
+        XCTAssertFalse(canvas.isStickActive, "Mode transition must reset stickActive cleanly")
+        XCTAssertTrue(store.dispatcher.activeHeldKeyNames.isEmpty, "Zero stuck keys after sprint->Tab race: \(store.dispatcher.activeHeldKeyNames)")
+        XCTAssertTrue(store.dispatcher.activeHeldMouseButtons.isEmpty, "Zero stuck mouse buttons after fire->Tab race")
+        let tabDownCount = sink.packets.compactMap { decodeKeyEvent($0.data) }.filter { $0.vk == 0x09 && $0.type == 3 }.count
+        XCTAssertEqual(tabDownCount, 1, "Tab down must be delivered cleanly during sprint->Tab race")
         try assertAllPacketsValidForNativeNVST(sink.packets)
     }
 }

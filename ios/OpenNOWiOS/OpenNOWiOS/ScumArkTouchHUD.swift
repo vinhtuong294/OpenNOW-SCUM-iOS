@@ -158,6 +158,12 @@ final class ScumLockpickVisionSensor: @unchecked Sendable {
         return samples.last
     }
 
+    var sampleCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return samples.count
+    }
+
     static func meanAbsDiff(_ a: [Float], _ b: [Float]) -> Float {
         let n = min(a.count, b.count)
         guard n > 0 else { return 0 }
@@ -202,9 +208,9 @@ final class ScumLockpickVisionSensor: @unchecked Sendable {
     }
 }
 
-/// Lightweight 5Hz vision helper active ONLY during the 4.5s window right after pressing `F` ("Search")
-/// in FPS mode: detects when SCUM's circular "Searching..." timer finishes and opens the dual-column
-/// dark translucent `VICINITY` + `INVENTORY` overlay so 1:1 Finger Touch-Loot activates automatically.
+/// Lightweight 5Hz vision helper active ONLY during the 7.5s window right after pressing `F` ("Search")
+/// in FPS mode: detects when SCUM's circular "Searching..." timer finishes and opens the `INVENTORY / VICINITY`
+/// overlay so 1:1 Finger Touch-Loot activates automatically (verified on live iPhone hardware in both bright & dark rooms).
 final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
     private let lock = NSLock()
     private var armedAt: TimeInterval = 0
@@ -214,7 +220,7 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
     private var baselineRight: [Float] = []
     var onInventoryDetected: (@Sendable () -> Void)?
 
-    func arm(duration: TimeInterval = 4.6) {
+    func arm(duration: TimeInterval = 7.5) {
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         armedAt = now
@@ -231,6 +237,13 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
         baselineLeft.removeAll(keepingCapacity: true)
         baselineRight.removeAll(keepingCapacity: true)
         lock.unlock()
+    }
+
+    private static func percentile(_ values: [Float], _ q: Float) -> Float {
+        guard !values.isEmpty else { return 0 }
+        let sorted = values.sorted()
+        let idx = min(sorted.count - 1, max(0, Int((Float(sorted.count - 1) * q).rounded())))
+        return sorted[idx]
     }
 
     func ingestPixelBuffer(_ pixelBuffer: CVPixelBuffer, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
@@ -272,7 +285,34 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
             return 0.0722 * Float(bytes[o]) + 0.7152 * Float(bytes[o + 1]) + 0.2126 * Float(bytes[o + 2])
         }
 
-        // Sample SCUM's left VICINITY panel (x: 0.04..0.19, y: 0.16..0.76) & right INVENTORY panel (x: 0.77..0.94, y: 0.16..0.76)
+        // 1. Real SCUM Inventory / Container / Health top-left white header strip (`INVENTORY` tab: x 0.02..0.10, y 0.016..0.032)
+        //    plus dark flat lower-left VICINITY/INVENTORY column (x 0.03..0.20, y 0.45..0.90)
+        //    and dark lower-right HOLSTERS/QUICK ACCESS column (x 0.80..0.98, y 0.50..0.95).
+        //    Measured on 16 live SCUM iPhone frames: Inventory/Container/Health gives hdrP75=211..217, lowLP50<=12, lowRP80<=32;
+        //    FPS gameplay NEVER hits all 3 simultaneously (works in pitch-black bunkers AND bright daylight!).
+        var headerLeft: [Float] = []
+        headerLeft.reserveCapacity(24)
+        for ry in 0..<4 {
+            let ny = 0.016 + Double(ry) / 3.0 * 0.016
+            for rx in 0..<6 {
+                headerLeft.append(luma(0.02 + Double(rx) / 5.0 * 0.08, ny))
+            }
+        }
+
+        var lowerLeft: [Float] = []
+        var lowerRight: [Float] = []
+        lowerLeft.reserveCapacity(36)
+        lowerRight.reserveCapacity(36)
+        for ry in 0..<6 {
+            let nyL = 0.45 + Double(ry) / 5.0 * 0.45
+            let nyR = 0.50 + Double(ry) / 5.0 * 0.45
+            for rx in 0..<6 {
+                lowerLeft.append(luma(0.03 + Double(rx) / 5.0 * 0.17, nyL))
+                lowerRight.append(luma(0.80 + Double(rx) / 5.0 * 0.18, nyR))
+            }
+        }
+
+        // 2. Side-column baseline diff (retained as secondary fallback for clean/synthetic frames)
         var leftSample: [Float] = []
         var rightSample: [Float] = []
         leftSample.reserveCapacity(48)
@@ -307,18 +347,23 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
             return (m, sqrt(v))
         }
 
+        let hdrP75 = Self.percentile(headerLeft, 0.75)
+        let lowLP50 = Self.percentile(lowerLeft, 0.50)
+        let lowRP50 = Self.percentile(lowerRight, 0.50)
+        let lowRP80 = Self.percentile(lowerRight, 0.80)
+        let matchesRealScumInventory = (hdrP75 >= 175.0)
+            && (lowLP50 <= 24.0)
+            && (lowRP50 <= 38.0 && lowRP80 <= 55.0)
+
         let sL = stats(leftSample)
         let sR = stats(rightSample)
         let diffL = ScumLockpickVisionSensor.meanAbsDiff(leftSample, bLeft)
         let diffR = ScumLockpickVisionSensor.meanAbsDiff(rightSample, bRight)
-
-        // SCUM's translucent dark inventory backdrop dims both side columns into a flat dark-slate band
-        // (mean luma 8..52, low spatial variance, simultaneous change on BOTH left and right edges).
-        let looksLikeScumPanels = (sL.mean >= 6 && sL.mean <= 54 && sR.mean >= 6 && sR.mean <= 54)
+        let matchesSideBackdropDelta = (sL.mean >= 6 && sL.mean <= 54 && sR.mean >= 6 && sR.mean <= 54)
             && (sL.std <= 18.0 && sR.std <= 20.0)
             && (diffL >= 7.5 && diffR >= 7.5)
 
-        if looksLikeScumPanels {
+        if matchesRealScumInventory || matchesSideBackdropDelta {
             disarm()
             onInventoryDetected?()
         }
@@ -450,6 +495,14 @@ final class ScumInputDispatcher {
         if (keyRefCounts[.ctrl] ?? 0) > 0 { flags |= 0x02 }
         if (keyRefCounts[.alt] ?? 0) > 0 { flags |= 0x04 }
         return flags
+    }
+
+    var activeHeldKeyNames: [String] {
+        keyRefCounts.compactMap { $0.value > 0 ? "\($0.key)" : nil }.sorted()
+    }
+
+    var activeHeldMouseButtons: [Int] {
+        mouseRefCounts.compactMap { $0.value > 0 ? $0.key : nil }.sorted()
     }
 
     func pressKey(_ key: ScumPCKey) {
@@ -1419,8 +1472,8 @@ final class ScumArkHudStore: ObservableObject {
         hardwareSafeInsets = ScumHardwareSafeArea.windowInsets()
         dispatcher.onRelativeCameraYaw = { [weak self] dx in
             guard let self, self.overlayMode == .fps else { return }
-            // Track live camera yaw (0..360°) so the HUD Turn-Director updates in real time as the player looks around
-            let next = (self.estimatedHeadingDeg + Double(dx) * 0.165).truncatingRemainder(dividingBy: 360.0)
+            // Calibrated on real hardware against NativeStreamInputBridge's 1.35x touch gain & mouse curve (~0.30° per raw dx)
+            let next = (self.estimatedHeadingDeg + Double(dx) * 0.30).truncatingRemainder(dividingBy: 360.0)
             self.estimatedHeadingDeg = next < 0 ? next + 360.0 : next
         }
         inventoryWatcher.onInventoryDetected = { [weak self] in
@@ -1567,19 +1620,19 @@ final class ScumArkHudStore: ObservableObject {
         }
     }
 
-    /// Activated right after tapping `F` in FPS mode: arms the 4.6s SCUM container-open vision watcher
+    /// Activated right after tapping `F` in FPS mode: arms the 7.5s SCUM container-open vision watcher
     /// AND shows a 1-tap floating helper bar (`[👆 Chạm Kéo Đồ] [✕ Đóng Hòm]`) so opening crates/corpses
     /// with `F` never desynchronizes `Tab` or traps the player!
     func armPostInteractContainerHelper() {
         guard overlayMode == .fps, !isDrivingMode else { return }
-        inventoryWatcher.arm(duration: 4.6)
+        inventoryWatcher.arm(duration: 7.5)
         postInteractPromptWorkItem?.cancel()
         postInteractLootPromptVisible = true
         let work = DispatchWorkItem { [weak self] in
             self?.postInteractLootPromptVisible = false
         }
         postInteractPromptWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6.5, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: work)
     }
 
     /// Switches HUD straight into 1:1 Direct Finger Touch-Loot mode WITHOUT pressing `Tab`
@@ -2019,7 +2072,7 @@ final class ScumArkHudStore: ObservableObject {
         frameHook?()
         dispatcher.releaseKey(.f)
         frameHook?()
-        guard await lockpickSleep(rttSec * 0.55 + 0.024, scale: scale) else { return nil }
+        guard await lockpickSleep(rttSec * 0.75 + 0.028, scale: scale) else { return nil }
         frameHook?()
 
         let base = baseline.isEmpty ? (lockpickVisionSensor.latestSample()?.keyholePatch ?? []) : baseline
@@ -2072,7 +2125,7 @@ final class ScumArkHudStore: ObservableObject {
             attempt += 1
             let arc = max(240, settings.lockpickArcMickeys)
             let maxSweepSpan = Int((Double(arc) * 1.38).rounded())
-            let rttSec = min(max(Double(livePingMsProvider()) / 1000.0, 0.055), 0.280)
+            let rttSec = min(max(Double(livePingMsProvider()) / 1000.0, 0.055), 0.520)
 
             // Phase 0: Anchor bobby pin hard at -90° & sample 3 idle frames to calibrate live noise floor
             autoLockpickStatus = "🔎 Pha 1: Chuẩn gốc -90° & lọc nhiễu môi trường..."
@@ -2701,9 +2754,17 @@ final class ScumArkTouchCanvasView: UIView {
     private var directRightClickTriggered = false
     private var directRightClickMenuSlid = false
     private var directHoldRightClickWorkItem: DispatchWorkItem?
+    private var directRightClickTapWorkItem: DispatchWorkItem?
+    private var directPendingTapWorkItem: DispatchWorkItem?
+    private var directPendingTapAction: (() -> Void)?
     private var directDragCatchupWorkItem: DispatchWorkItem?
     private var directDropReleaseWorkItem: DispatchWorkItem?
+    private var directDropNestedReleaseWorkItem: DispatchWorkItem?
     private var directPendingDropRelease = false
+    private var timedDragTask: Task<Void, Never>?
+    private var timedDragGeneration: Int = 0
+    private var activePressedButtons: Set<ScumHudButtonID> = []
+    private var activePressedDrivingButtons: Set<ScumDrivingButtonID> = []
     private var lastDirectTapTime: TimeInterval = 0
     private var lastDirectTapScreenPoint: CGPoint = .zero
 
@@ -2851,11 +2912,145 @@ final class ScumArkTouchCanvasView: UIView {
     }
 
     var isJoystickSprintLatched: Bool { stickSprintLatched }
+    var isStickActive: Bool { stickActive }
+    var isDirectDragActive: Bool { directDragActive }
+    var activeTouchRoleCount: Int { roles.count }
 
     func simulateButtonDown(_ id: ScumHudButtonID) { handleButtonDown(id) }
     func simulateButtonUp(_ id: ScumHudButtonID) { handleButtonUp(id) }
     func simulateDrivingButtonDown(_ id: ScumDrivingButtonID) { handleDrivingButtonDown(id) }
     func simulateDrivingButtonUp(_ id: ScumDrivingButtonID) { handleDrivingButtonUp(id) }
+
+    /// Realistic timed async 1:1 finger drag-and-drop (used for live on-device testing of BOTH normal ~380ms drags
+    /// and ultra-fast ~85ms flick drags over high-ping cloud streaming).
+    func simulateTimedDirectFingerDrag(from start: CGPoint, to end: CGPoint, durationMs: Int = 380, steps: Int = 8) {
+        timedDragTask?.cancel()
+        timedDragGeneration += 1
+        let gen = timedDragGeneration
+        flushPendingDirectDragTransactions()
+        let clampedDurMs = max(55, min(2000, durationMs))
+        let clampedSteps = max(2, min(24, steps))
+        let startNorm = normalizedVideoPoint(for: start)
+        let startStream = streamPixel(for: start)
+        let sx = Int(startStream.x.rounded())
+        let sy = Int(startStream.y.rounded())
+
+        directDragActive = true
+        updateDirectTouchRing(at: start, grabbing: false)
+        store.dispatcher.anchorAndTeleportCursor(to: startStream, normalizedPoint: startNorm)
+        if store.sessionTouchProvisioned {
+            store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.down, slot: 0, normalized: startNorm)
+        }
+        directAckedPixel = (sx, sy)
+        directLatestTargetPixel = (sx, sy)
+
+        timedDragTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.timedDragGeneration == gen {
+                    self.directDragActive = false
+                    self.directTouchRing.isHidden = true
+                }
+            }
+            // Hover settle frame so UE4 Slate focuses the item slot before LMB Down
+            let hoverMs = clampedDurMs <= 110 ? 18 : 32
+            try? await Task.sleep(nanoseconds: UInt64(hoverMs) * 1_000_000)
+            guard !Task.isCancelled else { return }
+
+            self.updateDirectTouchRing(at: start, grabbing: true)
+            self.store.dispatcher.pressMouse(1)
+
+            // UE4 Slate 8px drag-initiation nudge inside the slot
+            let endStream = self.streamPixel(for: end)
+            let rawDx = Int(endStream.x.rounded()) - sx
+            let rawDy = Int(endStream.y.rounded()) - sy
+            let dist = hypot(Double(rawDx), Double(rawDy))
+            if dist > 10.0 {
+                let nx = Int((Double(rawDx) / dist * 8.0).rounded())
+                let ny = Int((Double(rawDy) / dist * 8.0).rounded())
+                if nx != 0 || ny != 0 {
+                    self.directAckedPixel.x += nx
+                    self.directAckedPixel.y += ny
+                    self.store.dispatcher.sendRawMouseDelta(dx: nx, dy: ny)
+                    let nudgeNorm = CGPoint(
+                        x: min(max(startNorm.x + CGFloat(nx) / 1920.0, 0), 1),
+                        y: min(max(startNorm.y + CGFloat(ny) / 1080.0, 0), 1)
+                    )
+                    self.store.dispatcher.sendAbsoluteCursor(normalized: nudgeNorm)
+                }
+            }
+
+            let grabMs = clampedDurMs <= 110 ? 18 : 35
+            try? await Task.sleep(nanoseconds: UInt64(grabMs) * 1_000_000)
+            if Task.isCancelled {
+                self.store.dispatcher.releaseMouse(1)
+                return
+            }
+
+            let stepDelayMs = max(12, (clampedDurMs - hoverMs - grabMs) / clampedSteps)
+            for i in 1...clampedSteps {
+                let t = CGFloat(i) / CGFloat(clampedSteps)
+                let pt = CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+                let norm = self.normalizedVideoPoint(for: pt)
+                let target = self.streamPixel(for: pt)
+                let tx = Int(target.x.rounded())
+                let ty = Int(target.y.rounded())
+                let dx = tx - self.directAckedPixel.x
+                let dy = ty - self.directAckedPixel.y
+                if dx != 0 || dy != 0 {
+                    self.directAckedPixel = (tx, ty)
+                    self.directLatestTargetPixel = (tx, ty)
+                    self.store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
+                }
+                self.store.dispatcher.sendAbsoluteCursor(normalized: norm)
+                if self.store.sessionTouchProvisioned {
+                    self.store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.move, slot: 0, normalized: norm)
+                }
+                self.updateDirectTouchRing(at: pt, grabbing: true)
+                try? await Task.sleep(nanoseconds: UInt64(stepDelayMs) * 1_000_000)
+                if Task.isCancelled {
+                    self.store.dispatcher.releaseMouse(1)
+                    return
+                }
+            }
+
+            // Drop settle frame before releasing LMB
+            let endNorm = self.normalizedVideoPoint(for: end)
+            self.store.dispatcher.sendAbsoluteCursor(normalized: endNorm)
+            try? await Task.sleep(nanoseconds: UInt64(clampedDurMs <= 110 ? 20 : 38) * 1_000_000)
+            self.store.dispatcher.releaseMouse(1)
+            if self.store.sessionTouchProvisioned {
+                self.store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.up, slot: 0, normalized: endNorm)
+            }
+        }
+    }
+
+    func simulateTwoFingerScroll(at point: CGPoint, notches: Int) {
+        flushPendingDirectDragTransactions()
+        let norm = normalizedVideoPoint(for: point)
+        let streamPt = streamPixel(for: point)
+        store.dispatcher.anchorAndTeleportCursor(to: streamPt, normalizedPoint: norm)
+        let dir = notches >= 0 ? 1 : -1
+        let count = min(12, abs(notches))
+        for i in 0..<count {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025 + Double(i) * 0.028) { [weak self] in
+                self?.store.dispatcher.scrollWheel(notches: dir)
+            }
+        }
+    }
+
+    func simulateLockpickSniperDrag(totalDx: Int, steps: Int = 8) {
+        let clampedSteps = max(1, min(20, steps))
+        let perStep = totalDx / clampedSteps
+        let rem = totalDx - perStep * clampedSteps
+        for i in 0..<clampedSteps {
+            let delta = perStep + (i == clampedSteps - 1 ? rem : 0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.025) { [weak self] in
+                guard let self, delta != 0 else { return }
+                self.store.dispatcher.sendRawMouseDelta(dx: delta, dy: 0)
+            }
+        }
+    }
 
     /// Deterministic end-to-end simulation of a 1:1 direct finger touch drag-and-drop across the screen,
     /// emitting both reliable relative anchoring and RI opcode 5 (`0x0800`) absolute cursor coordinates.
@@ -3113,10 +3308,13 @@ final class ScumArkTouchCanvasView: UIView {
             lastRenderedDrivingMode = driving
             lastRenderedDirectFingerMode = directLoot
             lastRenderedLockpickPanel = lockpickOpen
-            // Atomically drop in-flight FPS/driving/trackpad/direct touches so lifting a finger
-            // after a mode switch can never leak keys or trigger a stray click.
-            if !roles.isEmpty || !trackpadTouches.isEmpty || stickActive || tabRadialHeld || directDragActive {
-                cancelAllActiveTouches(deferPublishedReset: true)
+            // Atomically drop in-flight canvas touches & hold timers so lifting a finger after a mode switch
+            // can never leak held combat/joystick keys, YET preserve the Tab/M/Shift+Q tap that initiated the switch!
+            if !roles.isEmpty || !trackpadTouches.isEmpty || stickActive || tabRadialHeld || directDragActive
+                || directPendingDropRelease || crouchProneWorkItem != nil || reloadCheckWorkItem != nil
+                || directPendingTapWorkItem != nil || timedDragTask != nil
+                || !activePressedButtons.isEmpty || !activePressedDrivingButtons.isEmpty {
+                cancelCanvasTouchesForModeTransition()
             }
         }
         let editing = store.isEditingLayout
@@ -3553,6 +3751,18 @@ final class ScumArkTouchCanvasView: UIView {
         directDragCatchupWorkItem = nil
         directDropReleaseWorkItem?.cancel()
         directDropReleaseWorkItem = nil
+        directDropNestedReleaseWorkItem?.cancel()
+        directDropNestedReleaseWorkItem = nil
+        directRightClickTapWorkItem?.cancel()
+        directRightClickTapWorkItem = nil
+        if let pendingTap = directPendingTapWorkItem {
+            pendingTap.cancel()
+            directPendingTapWorkItem = nil
+            let action = directPendingTapAction
+            directPendingTapAction = nil
+            // Flush the prior tap immediately at its ALREADY-anchored cursor position BEFORE the new touch teleports away!
+            action?()
+        }
         if directDragPriming {
             directDragPriming = false
             let remX = directLatestTargetPixel.x - directAckedPixel.x
@@ -3568,16 +3778,133 @@ final class ScumArkTouchCanvasView: UIView {
         }
     }
 
-    private func cancelAllActiveTouches(deferPublishedReset: Bool = false) {
+    private func schedulePendingDirectTap(delay: TimeInterval, action: @escaping () -> Void) {
+        directPendingTapWorkItem?.cancel()
+        directPendingTapAction = action
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.directPendingTapWorkItem = nil
+            let fn = self.directPendingTapAction
+            self.directPendingTapAction = nil
+            fn?()
+        }
+        directPendingTapWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Drops active canvas touches, hold timers, joystick WASD, held combat/driving buttons, and drag state
+    /// during an in-session mode transition (FPS <-> Inventory/Map/Lockpick) WITHOUT cutting short a freshly
+    /// dispatched `Tab` / `M` / `Shift+Q` tap that triggered the mode change.
+    private func cancelCanvasTouchesForModeTransition() {
+        timedDragTask?.cancel()
+        timedDragTask = nil
         tabRadialWorkItem?.cancel()
         tabRadialWorkItem = nil
-        tabRadialHeld = false
+        if tabRadialHeld {
+            tabRadialHeld = false
+            store.dispatcher.releaseKey(.tab)
+        }
+        crouchProneWorkItem?.cancel()
+        crouchProneWorkItem = nil
+        crouchProneTriggered = false
+        reloadCheckWorkItem?.cancel()
+        reloadCheckWorkItem = nil
+        reloadCheckTriggered = false
         directHoldRightClickWorkItem?.cancel()
         directHoldRightClickWorkItem = nil
+        directRightClickTapWorkItem?.cancel()
+        directRightClickTapWorkItem = nil
+        directPendingTapWorkItem?.cancel()
+        directPendingTapWorkItem = nil
+        directPendingTapAction = nil
         directDragCatchupWorkItem?.cancel()
         directDragCatchupWorkItem = nil
         directDropReleaseWorkItem?.cancel()
         directDropReleaseWorkItem = nil
+        directDropNestedReleaseWorkItem?.cancel()
+        directDropNestedReleaseWorkItem = nil
+        directDragPriming = false
+        if directPendingDropRelease || directDragActive || oneFingerDragTouchId != nil {
+            directPendingDropRelease = false
+            directDragActive = false
+            directDragTouchId = nil
+            oneFingerDragTouchId = nil
+            store.dispatcher.releaseMouse(1)
+        }
+        directRightClickTriggered = false
+        directRightClickMenuSlid = false
+        directTouchRing.isHidden = true
+        lastDirectTapTime = 0
+        lastTrackpadTapTime = 0
+
+        let priorButtons = activePressedButtons
+        let priorDriving = activePressedDrivingButtons
+        roles.removeAll()
+        activePressedButtons.removeAll()
+        activePressedDrivingButtons.removeAll()
+        trackpadTouches.removeAll()
+        lastTwoFingerMidY = nil
+        twoFingerMoved = false
+        twoFingerScrollRemainder = 0
+        if stickActive {
+            stickActive = false
+            stickInLockZone = false
+            stickSprintLatched = false
+            currentJoystickPaceGear = 0
+            stickLockPill.isHidden = true
+            store.dispatcher.setJoystickKeys([])
+        }
+        for id in priorButtons {
+            switch id {
+            case .fireLeft, .fireRight: store.dispatcher.releaseMouse(1)
+            case .ads:
+                store.isHoldingADSButton = false
+                if !store.settings.adsToggleMode { store.dispatcher.releaseMouse(3) }
+            case .interact: store.dispatcher.releaseKey(.f)
+            case .reload: store.dispatcher.releaseKey(.r)
+            case .jump: store.dispatcher.releaseKey(.space)
+            case .leanLeft: if !store.settings.leanToggleMode { store.dispatcher.releaseKey(.q) }
+            case .leanRight: if !store.settings.leanToggleMode { store.dispatcher.releaseKey(.e) }
+            case .freeLook: store.dispatcher.releaseKey(.alt)
+            default: break
+            }
+        }
+        for drv in priorDriving {
+            handleDrivingButtonUp(drv)
+        }
+        for (_, node) in buttonNodes {
+            node.isHighlightedState = false
+        }
+        for (_, node) in drivingNodes {
+            node.isHighlightedState = false
+        }
+    }
+
+    private func cancelAllActiveTouches(deferPublishedReset: Bool = false) {
+        timedDragTask?.cancel()
+        timedDragTask = nil
+        tabRadialWorkItem?.cancel()
+        tabRadialWorkItem = nil
+        tabRadialHeld = false
+        crouchProneWorkItem?.cancel()
+        crouchProneWorkItem = nil
+        crouchProneTriggered = false
+        reloadCheckWorkItem?.cancel()
+        reloadCheckWorkItem = nil
+        reloadCheckTriggered = false
+        directHoldRightClickWorkItem?.cancel()
+        directHoldRightClickWorkItem = nil
+        directRightClickTapWorkItem?.cancel()
+        directRightClickTapWorkItem = nil
+        directPendingTapWorkItem?.cancel()
+        directPendingTapWorkItem = nil
+        directPendingTapAction = nil
+        directDragCatchupWorkItem?.cancel()
+        directDragCatchupWorkItem = nil
+        directDropReleaseWorkItem?.cancel()
+        directDropReleaseWorkItem = nil
+        directDropNestedReleaseWorkItem?.cancel()
+        directDropNestedReleaseWorkItem = nil
         directDragPriming = false
         directPendingDropRelease = false
         directDragTouchId = nil
@@ -3589,8 +3916,12 @@ final class ScumArkTouchCanvasView: UIView {
         oneFingerDragTouchId = nil
         lastTrackpadTapTime = 0
         roles.removeAll()
+        activePressedButtons.removeAll()
+        activePressedDrivingButtons.removeAll()
         trackpadTouches.removeAll()
         lastTwoFingerMidY = nil
+        twoFingerMoved = false
+        twoFingerScrollRemainder = 0
         stickActive = false
         stickInLockZone = false
         stickSprintLatched = false
@@ -3726,6 +4057,7 @@ final class ScumArkTouchCanvasView: UIView {
     // MARK: - Action Button Handlers
 
     private func handleButtonDown(_ id: ScumHudButtonID) {
+        activePressedButtons.insert(id)
         buttonNodes[id]?.isHighlightedState = true
         switch id {
         case .fireLeft, .fireRight:
@@ -3819,6 +4151,7 @@ final class ScumArkTouchCanvasView: UIView {
     }
 
     private func handleButtonUp(_ id: ScumHudButtonID) {
+        activePressedButtons.remove(id)
         buttonNodes[id]?.isHighlightedState = false
         switch id {
         case .fireLeft, .fireRight:
@@ -3872,6 +4205,7 @@ final class ScumArkTouchCanvasView: UIView {
     }
 
     private func handleDrivingButtonDown(_ id: ScumDrivingButtonID) {
+        activePressedDrivingButtons.insert(id)
         drivingNodes[id]?.isHighlightedState = true
         switch id {
         case .steerLeft:
@@ -3900,6 +4234,7 @@ final class ScumArkTouchCanvasView: UIView {
     }
 
     private func handleDrivingButtonUp(_ id: ScumDrivingButtonID) {
+        activePressedDrivingButtons.remove(id)
         drivingNodes[id]?.isHighlightedState = false
         switch id {
         case .steerLeft:
@@ -4008,9 +4343,13 @@ final class ScumArkTouchCanvasView: UIView {
                 self.directRightClickMenuSlid = false
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 self.store.dispatcher.sendAbsoluteCursor(normalized: holdNorm)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                self.directRightClickTapWorkItem?.cancel()
+                let rmbWork = DispatchWorkItem { [weak self] in
+                    self?.directRightClickTapWorkItem = nil
                     self?.store.dispatcher.tapMouse(3)
                 }
+                self.directRightClickTapWorkItem = rmbWork
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.016, execute: rmbWork)
             }
             directHoldRightClickWorkItem = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: work)
@@ -4204,11 +4543,16 @@ final class ScumArkTouchCanvasView: UIView {
                     directPendingDropRelease = true
                     let dropWork = DispatchWorkItem { [weak self] in
                         guard let self, self.directPendingDropRelease else { return }
-                        self.directPendingDropRelease = false
+                        self.directDropReleaseWorkItem = nil
                         self.store.dispatcher.sendAbsoluteCursor(normalized: endNorm)
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.018) { [weak self] in
-                            self?.store.dispatcher.releaseMouse(1)
+                        let nested = DispatchWorkItem { [weak self] in
+                            guard let self, self.directPendingDropRelease else { return }
+                            self.directDropNestedReleaseWorkItem = nil
+                            self.directPendingDropRelease = false
+                            self.store.dispatcher.releaseMouse(1)
                         }
+                        self.directDropNestedReleaseWorkItem = nested
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.018, execute: nested)
                     }
                     directDropReleaseWorkItem = dropWork
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.026, execute: dropWork)
@@ -4223,6 +4567,7 @@ final class ScumArkTouchCanvasView: UIView {
                     directPendingDropRelease = true
                     let dropWork = DispatchWorkItem { [weak self] in
                         guard let self, self.directPendingDropRelease else { return }
+                        self.directDropReleaseWorkItem = nil
                         self.directPendingDropRelease = false
                         self.store.dispatcher.releaseMouse(1)
                     }
@@ -4239,7 +4584,7 @@ final class ScumArkTouchCanvasView: UIView {
                 directRightClickMenuSlid = false
                 if shouldSelectContextItem {
                     store.dispatcher.sendAbsoluteCursor(normalized: releaseNorm)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.018) { [weak self] in
+                    schedulePendingDirectTap(delay: 0.018) { [weak self] in
                         self?.store.dispatcher.tapMouse(1)
                     }
                 }
@@ -4252,21 +4597,22 @@ final class ScumArkTouchCanvasView: UIView {
                 let tapNorm = normalizedVideoPoint(for: startScreen)
                 if store.dragLockActive {
                     store.dispatcher.sendAbsoluteCursor(normalized: tapNorm)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.018) { [weak self] in
+                    schedulePendingDirectTap(delay: 0.018) { [weak self] in
                         self?.store.setDragLock(false)
                     }
                 } else if (now - startTime) < 0.36 {
                     store.dispatcher.sendAbsoluteCursor(normalized: tapNorm)
                     if isRepeatTap {
                         lastDirectTapTime = 0
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                        schedulePendingDirectTap(delay: 0.016) { [weak self] in
                             self?.store.dispatcher.doubleTapMouse(1)
                         }
                     } else {
                         lastDirectTapTime = now
                         lastDirectTapScreenPoint = startScreen
-                        // 16ms hover frame ensures UE4 Slate highlights "Take into hands" / button before LMB Down
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                        // 16ms hover frame ensures UE4 Slate highlights "Take into hands" / button before LMB Down,
+                        // while flushing cleanly if a rapid second finger lands elsewhere within 16ms!
+                        schedulePendingDirectTap(delay: 0.016) { [weak self] in
                             self?.store.dispatcher.tapMouse(1)
                         }
                     }
@@ -6549,7 +6895,27 @@ final class ScumLiveUsbPlaytestServer {
             "headingCalibrated": store.headingCalibrated,
             "visibleButtonCount": btnDict.count,
             "visibleButtons": btnDict,
-            "hasDecodedVideoFrame": store.liveFrameSampler.snapshot() != nil
+            "hasDecodedVideoFrame": store.liveFrameSampler.snapshot() != nil,
+            "activeHeldKeys": store.dispatcher.activeHeldKeyNames,
+            "activeHeldMouseButtons": store.dispatcher.activeHeldMouseButtons,
+            "stickActive": canvas?.isStickActive ?? false,
+            "directDragActive": canvas?.isDirectDragActive ?? false,
+            "activeRoleCount": canvas?.activeTouchRoleCount ?? 0,
+            "postInteractLootPromptVisible": store.postInteractLootPromptVisible,
+            "isDrivingMode": store.isDrivingMode,
+            "showExtraDrawer": store.showExtraDrawer,
+            "showLootRadarSheet": store.showLootRadarSheet,
+            "showSettingsSheet": store.showSettingsSheet,
+            "showChatSheet": store.showChatSheet,
+            "showLockpickPanel": store.showLockpickPanel,
+            "autoLockpickRunning": store.autoLockpickRunning,
+            "autoLockpickMode": "\(store.settings.autoLockpickMode)",
+            "autoLockpickStatus": store.autoLockpickStatus,
+            "autoLockpickAngleDeg": store.autoLockpickAngleDeg,
+            "autoLockpickRotationPct": store.autoLockpickRotationPct,
+            "lockpickHoldingF": store.lockpickHoldingF,
+            "lockpickVisionSampleCount": store.lockpickVisionSensor.sampleCount,
+            "lockpickIdleNoiseFloor": Double(store.lockpickVisionSensor.measureIdleNoiseFloor())
         ]
         for (k, v) in store.liveStreamInfoProvider() { payload[k] = v }
         return (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data("{}".utf8)
@@ -6706,8 +7072,153 @@ final class ScumLiveUsbPlaytestServer {
         case "drag":
             let start = screenPoint(forNormalized: (obj["fromNx"] as? Double) ?? 0.35, ny: (obj["fromNy"] as? Double) ?? 0.25)
             let end = screenPoint(forNormalized: (obj["toNx"] as? Double) ?? 0.80, ny: (obj["toNy"] as? Double) ?? 0.22)
-            let mid = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
-            canvas?.simulateDirectFingerDrag(from: start, through: [mid], to: end)
+            let durationMs = (obj["durationMs"] as? Int) ?? 380
+            let steps = (obj["steps"] as? Int) ?? (durationMs <= 110 ? 4 : 8)
+            canvas?.simulateTimedDirectFingerDrag(from: start, to: end, durationMs: durationMs, steps: steps)
+
+        case "two_finger_scroll":
+            let pt = screenPoint(forNormalized: (obj["nx"] as? Double) ?? 0.30, ny: (obj["ny"] as? Double) ?? 0.45)
+            let notches = (obj["notches"] as? Int) ?? -4
+            canvas?.simulateTwoFingerScroll(at: pt, notches: notches)
+
+        case "rapid_tap_pair":
+            let pt1 = screenPoint(forNormalized: (obj["nx1"] as? Double) ?? 0.28, ny: (obj["ny1"] as? Double) ?? 0.28)
+            let pt2 = screenPoint(forNormalized: (obj["nx2"] as? Double) ?? 0.56, ny: (obj["ny2"] as? Double) ?? 0.50)
+            let gapMs = max(5, min(200, (obj["gapMs"] as? Int) ?? 12))
+            canvas?.simulateDirectFingerTap(at: pt1, now: now)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(gapMs) / 1000.0) { [weak canvas] in
+                canvas?.simulateDirectFingerTap(at: pt2, now: ProcessInfo.processInfo.systemUptime)
+            }
+
+        case "rapid_button_burst":
+            // Stress-tests fast human spamming: rapid C -> Jump -> Fire -> R -> Crouch -> sprint+Tab transition
+            let interval = Double(max(25, min(150, (obj["intervalMs"] as? Int) ?? 45))) / 1000.0
+            let seq: [ScumHudButtonID] = [.crouch, .jump, .fireRight, .reload, .crouch, .jump]
+            for (idx, btn) in seq.enumerated() {
+                let tDown = Double(idx) * interval * 2.0
+                let tUp = tDown + interval
+                DispatchQueue.main.asyncAfter(deadline: .now() + tDown) { [weak canvas] in
+                    canvas?.simulateButtonDown(btn)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + tUp) { [weak canvas] in
+                    canvas?.simulateButtonUp(btn)
+                }
+            }
+
+        case "sprint_to_tab_race":
+            // Reproduces fast multi-touch race: holding sprint joystick + firing while instantly opening Inventory (Tab)!
+            let origin = CGPoint(x: 170, y: 280)
+            canvas?.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 210))
+            canvas?.simulateButtonDown(.fireRight)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak store] in
+                store?.triggerInventoryTab(ignoreDebounce: true)
+            }
+
+        case "multi_touch_combat":
+            // Simultaneous 3-finger combat: Sprint Joystick + Smooth Right-Thumb Look + Fire Burst + Clean Release
+            let durMs = max(250, min(1500, (obj["durationMs"] as? Int) ?? 650))
+            let origin = CGPoint(x: 170, y: 280)
+            canvas?.simulateJoystickDrag(origin: origin, to: CGPoint(x: 170, y: 210))
+            canvas?.simulateButtonDown(.fireRight)
+            for i in 1...6 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * (Double(durMs) / 7000.0)) { [weak store] in
+                    store?.dispatcher.moveMouse(dx: 28, dy: 0)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(durMs) / 1000.0) { [weak canvas] in
+                canvas?.simulateButtonUp(.fireRight)
+                canvas?.simulateJoystickRelease()
+            }
+
+        case "crouch_hold_prone":
+            let holdMs = max(320, min(900, (obj["holdMs"] as? Int) ?? 380))
+            canvas?.simulateButtonDown(.crouch)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(holdMs) / 1000.0) { [weak canvas] in
+                canvas?.simulateButtonUp(.crouch)
+            }
+
+        case "reload_tap":
+            canvas?.simulateButtonDown(.reload)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak canvas] in
+                canvas?.simulateButtonUp(.reload)
+            }
+
+        case "reload_hold_check":
+            let holdMs = max(360, min(900, (obj["holdMs"] as? Int) ?? 420))
+            canvas?.simulateButtonDown(.reload)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(holdMs) / 1000.0) { [weak canvas] in
+                canvas?.simulateButtonUp(.reload)
+            }
+
+        case "ads_hold":
+            let holdMs = max(120, min(1500, (obj["holdMs"] as? Int) ?? 450))
+            canvas?.simulateButtonDown(.ads)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(holdMs) / 1000.0) { [weak canvas] in
+                canvas?.simulateButtonUp(.ads)
+            }
+
+        case "fire_burst":
+            let holdMs = max(60, min(1000, (obj["holdMs"] as? Int) ?? 220))
+            canvas?.simulateButtonDown(.fireRight)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(holdMs) / 1000.0) { [weak canvas] in
+                canvas?.simulateButtonUp(.fireRight)
+            }
+
+        case "interact_hold_radial":
+            let holdMs = max(350, min(1200, (obj["holdMs"] as? Int) ?? 550))
+            canvas?.simulateButtonDown(.interact)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(holdMs) / 1000.0) { [weak canvas] in
+                canvas?.simulateButtonUp(.interact)
+            }
+
+        case "toggle_map":
+            store.triggerMapToggle(ignoreDebounce: true)
+
+        case "toggle_driving":
+            store.toggleDrivingMode()
+
+        case "toggle_extra_drawer":
+            store.showExtraDrawer.toggle()
+            if store.showExtraDrawer {
+                store.showLockpickPanel = false
+                store.showLootRadarSheet = false
+            }
+
+        case "open_settings":
+            store.showSettingsSheet = true
+
+        case "open_chat":
+            store.showChatSheet = true
+
+        case "clear_waypoint":
+            store.clearPinnedLootRoute()
+
+        case "lockpick_panel":
+            let wantOpen = (obj["open"] as? Bool) ?? !store.showLockpickPanel
+            if wantOpen != store.showLockpickPanel {
+                store.toggleLockpickPanel()
+            }
+
+        case "lockpick_start":
+            let modeStr = (obj["mode"] as? String) ?? "ai"
+            store.settings.autoLockpickMode = (modeStr == "semi") ? .semiAutoFeatherSniper : .aiGoldSolver
+            store.settings.autoLockpickRetryLoop = false
+            store.startAutoLockpick()
+
+        case "lockpick_stop":
+            store.stopAutoLockpick()
+
+        case "lockpick_manual_turn":
+            let holdMs = max(80, min(800, (obj["holdMs"] as? Int) ?? 240))
+            let turnDx = (obj["turnDx"] as? Int) ?? 64
+            if !store.showLockpickPanel { store.toggleLockpickPanel() }
+            canvas?.simulateLockpickSniperDrag(totalDx: turnDx, steps: 6)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak store] in
+                store?.setLockpickHold(true)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16 + Double(holdMs) / 1000.0) { [weak store] in
+                store?.setLockpickHold(false)
+            }
 
         case "joystick":
             let dx = CGFloat((obj["dx"] as? Double) ?? 0)
