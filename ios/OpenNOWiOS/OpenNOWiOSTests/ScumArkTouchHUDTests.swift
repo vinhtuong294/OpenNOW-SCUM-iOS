@@ -1806,6 +1806,42 @@ final class ScumArkTouchHUDTests: XCTestCase {
         let decodedKeyEvents = sink.packets.compactMap { decodeKeyEvent($0.data) }
         let tabDownCount = decodedKeyEvents.filter { $0.vk == 0x09 && $0.type == 3 }.count
         XCTAssertEqual(tabDownCount, 1, "Tab down must be delivered cleanly during sprint->Tab race")
+
+        // 5. Rapid 15ms 2-slot tapping must emit 2 distinct MouseDown events (Tap #2 must NEVER be swallowed!)
+        sink.reset()
+        store.dispatcher.tapMouse(1)
+        try await Task.sleep(nanoseconds: 15_000_000)
+        store.dispatcher.tapMouse(1)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        let mouseDownCount = sink.packets.filter { decodePacketType($0.data) == 8 }.count
+        XCTAssertEqual(mouseDownCount, 2, "Rapid 15ms two-slot tapping must emit 2 distinct MouseDown packets")
+        XCTAssertTrue(store.dispatcher.activeHeldMouseButtons.isEmpty)
+
+        // 6. Aggressive 70pt forward sprint must NOT falsely trigger Auto-Run Lock (requires deliberate >91pt upward slide)
+        store.returnToFpsWithoutKey()
+        canvas.syncFromStore()
+        canvas.simulateJoystickDrag(origin: CGPoint(x: 170, y: 280), to: CGPoint(x: 170, y: 210))
+        canvas.simulateJoystickRelease()
+        XCTAssertFalse(store.autoRunActive, "Normal 70pt sprint push must NOT accidentally trigger KHÓA CHẠY Auto-Run")
+
+        // 7. Holding C button in Clean Minimal HUD must emit SCUM's real Prone key X (0x58), NOT Z (0x5A)!
+        sink.reset()
+        canvas.simulateButtonDown(.crouch)
+        try await Task.sleep(nanoseconds: 360_000_000)
+        canvas.simulateButtonUp(.crouch)
+        try await Task.sleep(nanoseconds: 90_000_000)
+        let proneKeyEvents = sink.packets.compactMap { decodeKeyEvent($0.data) }
+        XCTAssertTrue(proneKeyEvents.contains(where: { $0.vk == 0x58 && $0.type == 3 }), "Hold C must emit SCUM Prone key X (0x58)")
+        XCTAssertFalse(proneKeyEvents.contains(where: { $0.vk == 0x5a }), "Hold C must NOT emit Z (0x5A)")
+
+        // 8. 1-tap Detailed Gun/Item Info toggle (ℹ️Xem) holds Ctrl cleanly and releases cleanly
+        store.toggleInspectDetailsInfo()
+        XCTAssertTrue(store.invCtrlActive)
+        XCTAssertTrue(store.dispatcher.activeHeldKeyNames.contains("ctrl"))
+        store.toggleInspectDetailsInfo()
+        XCTAssertFalse(store.invCtrlActive)
+        XCTAssertTrue(store.dispatcher.activeHeldKeyNames.isEmpty)
+
         try assertAllPacketsValidForNativeNVST(sink.packets)
     }
 }

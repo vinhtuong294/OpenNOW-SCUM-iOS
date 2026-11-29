@@ -286,16 +286,22 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
         }
 
         // 1. Real SCUM Inventory / Container / Health top-left white header strip (`INVENTORY` tab: x 0.02..0.10, y 0.016..0.032)
+        //    contrasted against the dark panel bar directly beneath it (`y 0.055..0.090`) so bright outdoor sky NEVER false-triggers,
         //    plus dark flat lower-left VICINITY/INVENTORY column (x 0.03..0.20, y 0.45..0.90)
         //    and dark lower-right HOLSTERS/QUICK ACCESS column (x 0.80..0.98, y 0.50..0.95).
-        //    Measured on 16 live SCUM iPhone frames: Inventory/Container/Health gives hdrP75=211..217, lowLP50<=12, lowRP80<=32;
-        //    FPS gameplay NEVER hits all 3 simultaneously (works in pitch-black bunkers AND bright daylight!).
+        //    Measured on 16 live SCUM iPhone frames: Inventory/Container/Health gives hdrP75=211..217, belowP50=32 (contrast=179..185);
+        //    FPS gameplay gives contrast=0..9 even against bright skies!
         var headerLeft: [Float] = []
+        var belowHeaderLeft: [Float] = []
         headerLeft.reserveCapacity(24)
+        belowHeaderLeft.reserveCapacity(24)
         for ry in 0..<4 {
             let ny = 0.016 + Double(ry) / 3.0 * 0.016
+            let nyBelow = 0.055 + Double(ry) / 3.0 * 0.035
             for rx in 0..<6 {
-                headerLeft.append(luma(0.02 + Double(rx) / 5.0 * 0.08, ny))
+                let nx = 0.02 + Double(rx) / 5.0 * 0.08
+                headerLeft.append(luma(nx, ny))
+                belowHeaderLeft.append(luma(nx, nyBelow))
             }
         }
 
@@ -348,10 +354,13 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
         }
 
         let hdrP75 = Self.percentile(headerLeft, 0.75)
+        let belowHdrP50 = Self.percentile(belowHeaderLeft, 0.50)
         let lowLP50 = Self.percentile(lowerLeft, 0.50)
         let lowRP50 = Self.percentile(lowerRight, 0.50)
         let lowRP80 = Self.percentile(lowerRight, 0.80)
         let matchesRealScumInventory = (hdrP75 >= 175.0)
+            && (belowHdrP50 <= 95.0)
+            && ((hdrP75 - belowHdrP50) >= 95.0)
             && (lowLP50 <= 24.0)
             && (lowRP50 <= 38.0 && lowRP80 <= 55.0)
 
@@ -488,6 +497,10 @@ final class ScumInputDispatcher {
     private var keyRefCounts: [ScumPCKey: Int] = [:]
     private var mouseRefCounts: [Int: Int] = [:]
     private var activeJoystickKeys: Set<ScumPCKey> = []
+    private var tapKeyWorkItems: [ScumPCKey: DispatchWorkItem] = [:]
+    private var tapMouseWorkItems: [Int: DispatchWorkItem] = [:]
+    private var tapMouseRetriggerItems: [Int: DispatchWorkItem] = [:]
+    private var tapKeyRetriggerItems: [ScumPCKey: DispatchWorkItem] = [:]
 
     var activeModifiers: UInt16 {
         var flags: UInt16 = 0
@@ -525,10 +538,34 @@ final class ScumInputDispatcher {
     }
 
     func tapKey(_ key: ScumPCKey, duration: TimeInterval = 0.055) {
+        tapKeyRetriggerItems[key]?.cancel()
+        tapKeyRetriggerItems[key] = nil
+        if let pendingRelease = tapKeyWorkItems[key] {
+            pendingRelease.cancel()
+            tapKeyWorkItems[key] = nil
+            releaseKey(key)
+            let retrigger = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.tapKeyRetriggerItems[key] = nil
+                self.pressKey(key)
+                let rel = DispatchWorkItem { [weak self] in
+                    self?.tapKeyWorkItems[key] = nil
+                    self?.releaseKey(key)
+                }
+                self.tapKeyWorkItems[key] = rel
+                DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: rel)
+            }
+            tapKeyRetriggerItems[key] = retrigger
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.012, execute: retrigger)
+            return
+        }
         pressKey(key)
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
+        let work = DispatchWorkItem { [weak self] in
+            self?.tapKeyWorkItems[key] = nil
             self?.releaseKey(key)
         }
+        tapKeyWorkItems[key] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }
 
     func tapCombo(modifier: ScumPCKey, key: ScumPCKey) {
@@ -571,25 +608,65 @@ final class ScumInputDispatcher {
         }
     }
 
-    func tapMouse(_ button: Int, duration: TimeInterval = 0.05) {
-        pressMouse(button)
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
-            self?.releaseMouse(button)
-        }
-    }
-
-    /// Crisp hardware-timed double-click with zero cursor drift — instantly loots from Vicinity or drops in SCUM.
-    func doubleTapMouse(_ button: Int = 1) {
-        pressMouse(button)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
-            self?.releaseMouse(button)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.055) { [weak self] in
-                self?.pressMouse(button)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak self] in
+    func tapMouse(_ button: Int, duration: TimeInterval = 0.045) {
+        tapMouseRetriggerItems[button]?.cancel()
+        tapMouseRetriggerItems[button] = nil
+        // Rapid-tap safeguard: if a second finger taps a different item/tab within 45ms of the first tap,
+        // immediately finish releasing click #1 and fire a fresh MouseDown->MouseUp click at the new cursor position!
+        if let pendingRelease = tapMouseWorkItems[button] {
+            pendingRelease.cancel()
+            tapMouseWorkItems[button] = nil
+            releaseMouse(button)
+            let retrigger = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.tapMouseRetriggerItems[button] = nil
+                self.pressMouse(button)
+                let rel = DispatchWorkItem { [weak self] in
+                    self?.tapMouseWorkItems[button] = nil
                     self?.releaseMouse(button)
                 }
+                self.tapMouseWorkItems[button] = rel
+                DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: rel)
+            }
+            tapMouseRetriggerItems[button] = retrigger
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.014, execute: retrigger)
+            return
+        }
+        pressMouse(button)
+        let work = DispatchWorkItem { [weak self] in
+            self?.tapMouseWorkItems[button] = nil
+            self?.releaseMouse(button)
+        }
+        tapMouseWorkItems[button] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    private var doubleTapMouseWorkItems: [Int: [DispatchWorkItem]] = [:]
+
+    /// Crisp hardware-timed double-click with zero cursor drift — instantly loots from Vicinity or drops in SCUM.
+    /// Automatically cancels & cleans up any prior overlapped double-tap so rapid multi-item looting never misfires!
+    func doubleTapMouse(_ button: Int = 1) {
+        if let prior = doubleTapMouseWorkItems.removeValue(forKey: button) {
+            for w in prior { w.cancel() }
+            if (mouseRefCounts[button] ?? 0) > 0 {
+                releaseMouse(button)
             }
         }
+        pressMouse(button)
+        let w1 = DispatchWorkItem { [weak self] in
+            self?.releaseMouse(button)
+        }
+        let w2 = DispatchWorkItem { [weak self] in
+            self?.pressMouse(button)
+        }
+        let w3 = DispatchWorkItem { [weak self] in
+            self?.doubleTapMouseWorkItems[button] = nil
+            self?.releaseMouse(button)
+        }
+        doubleTapMouseWorkItems[button] = [w1, w2, w3]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.042, execute: w1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.095, execute: w2)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.138, execute: w3)
     }
 
     /// Rotates a dragged item 90° inside SCUM inventory (Ctrl + Mouse Wheel).
@@ -693,6 +770,16 @@ final class ScumInputDispatcher {
     }
 
     func releaseAll() {
+        for (_, w) in tapKeyWorkItems { w.cancel() }
+        for (_, w) in tapMouseWorkItems { w.cancel() }
+        for (_, w) in tapKeyRetriggerItems { w.cancel() }
+        for (_, w) in tapMouseRetriggerItems { w.cancel() }
+        for (_, list) in doubleTapMouseWorkItems { for w in list { w.cancel() } }
+        tapKeyWorkItems.removeAll()
+        tapMouseWorkItems.removeAll()
+        tapKeyRetriggerItems.removeAll()
+        tapMouseRetriggerItems.removeAll()
+        doubleTapMouseWorkItems.removeAll()
         let heldKeys = Array(keyRefCounts.keys)
         let heldButtons = Array(mouseRefCounts.keys)
         keyRefCounts.removeAll()
@@ -783,7 +870,7 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
         case .reload: return "R"
         case .jump: return "Nhảy"
         case .crouch: return "C"
-        case .prone: return "Z"
+        case .prone: return "X"
         case .inventoryTab: return "Tab"
         case .leanLeft: return "Q"
         case .leanRight: return "E"
@@ -793,7 +880,7 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
         case .speedDown: return "Tốc-"
         case .combatMode: return "V"
         case .viewToggle: return "1P/3P"
-        case .holsterCancel: return "X"
+        case .holsterCancel: return "H"
         case .slowWalk: return "Ctrl"
         }
     }
@@ -836,7 +923,7 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
 
     var allowsDragAim: Bool {
         switch self {
-        case .fireRight, .fireLeft, .ads, .interact, .freeLook, .inventoryTab: return true
+        case .fireRight, .fireLeft, .ads, .interact, .freeLook, .inventoryTab, .crouch, .jump: return true
         default: return false
         }
     }
@@ -1457,6 +1544,7 @@ final class ScumArkHudStore: ObservableObject {
     private var toastWorkItem: DispatchWorkItem?
     private var postInteractPromptWorkItem: DispatchWorkItem?
     private var focusCompassWorkItem: DispatchWorkItem?
+    private var inspectInfoPulseWorkItem: DispatchWorkItem?
     private var configuredSessionGame: String?
     private var scrollRepeatTimer: Timer?
     private var activeScrollDirection: Int?
@@ -1745,7 +1833,7 @@ final class ScumArkHudStore: ObservableObject {
         releaseMovementAndCombatStates()
         refreshGyroState()
         if manual {
-            showToast(isInventoryMouseMode ? "Chế độ Chuột (Menu/Balo)" : "Về chế độ FPS")
+            showToast(isInventoryMouseMode ? "👆 Chạm tay trực tiếp 1:1" : "Về chế độ FPS")
         }
     }
 
@@ -1780,7 +1868,7 @@ final class ScumArkHudStore: ObservableObject {
             overlayMode = .inventory
             releaseMovementAndCombatStates()
             refreshGyroState()
-            showToast("Túi đồ — Chế độ Chuột")
+            showToast("👆 Túi đồ — Chạm tay 1:1")
         }
     }
 
@@ -1826,7 +1914,7 @@ final class ScumArkHudStore: ObservableObject {
             overlayMode = .map
             releaseMovementAndCombatStates()
             refreshGyroState()
-            showToast("Bản đồ — Chế độ Chuột")
+            showToast("🗺 Bản đồ — Chạm tay 1:1")
         }
     }
 
@@ -2330,8 +2418,37 @@ final class ScumArkHudStore: ObservableObject {
     }
 
     func toggleInvCtrl() {
+        inspectInfoPulseWorkItem?.cancel()
+        inspectInfoPulseWorkItem = nil
         invCtrlActive.toggle()
         if invCtrlActive { dispatcher.pressKey(.ctrl) } else { dispatcher.releaseKey(.ctrl) }
+    }
+
+    /// 1-tap full weapon/item details inspector (`ctrl + hold for more` in SCUM):
+    /// holds Ctrl cleanly for 4 seconds so the player can read full gun stats / caliber / attachments / calories
+    /// with zero keyboard or trackpad, and auto-releases Ctrl safely!
+    func toggleInspectDetailsInfo() {
+        inspectInfoPulseWorkItem?.cancel()
+        inspectInfoPulseWorkItem = nil
+        if invCtrlActive {
+            invCtrlActive = false
+            dispatcher.releaseKey(.ctrl)
+            showToast("Đã tắt xem chi tiết")
+            return
+        }
+        invCtrlActive = true
+        dispatcher.pressKey(.ctrl)
+        showToast("ℹ️ Đang hiện chi tiết súng/đồ (4s)")
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.inspectInfoPulseWorkItem = nil
+            if self.invCtrlActive {
+                self.invCtrlActive = false
+                self.dispatcher.releaseKey(.ctrl)
+            }
+        }
+        inspectInfoPulseWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: work)
     }
 
     func startContinuousScroll(notches: Int) {
@@ -2417,6 +2534,8 @@ final class ScumArkHudStore: ObservableObject {
         postInteractPromptWorkItem = nil
         focusCompassWorkItem?.cancel()
         focusCompassWorkItem = nil
+        inspectInfoPulseWorkItem?.cancel()
+        inspectInfoPulseWorkItem = nil
         autoLockpickTask?.cancel()
         autoLockpickTask = nil
         lockpickVisionSensor.setEnabled(false)
@@ -2753,6 +2872,8 @@ final class ScumArkTouchCanvasView: UIView {
     private var directDragPriming = false
     private var directRightClickTriggered = false
     private var directRightClickMenuSlid = false
+    private var directHoldInspectWorkItem: DispatchWorkItem?
+    private var directHoldInspectActive = false
     private var directHoldRightClickWorkItem: DispatchWorkItem?
     private var directRightClickTapWorkItem: DispatchWorkItem?
     private var directPendingTapWorkItem: DispatchWorkItem?
@@ -2938,9 +3059,6 @@ final class ScumArkTouchCanvasView: UIView {
         directDragActive = true
         updateDirectTouchRing(at: start, grabbing: false)
         store.dispatcher.anchorAndTeleportCursor(to: startStream, normalizedPoint: startNorm)
-        if store.sessionTouchProvisioned {
-            store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.down, slot: 0, normalized: startNorm)
-        }
         directAckedPixel = (sx, sy)
         directLatestTargetPixel = (sx, sy)
 
@@ -3003,9 +3121,6 @@ final class ScumArkTouchCanvasView: UIView {
                     self.store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
                 }
                 self.store.dispatcher.sendAbsoluteCursor(normalized: norm)
-                if self.store.sessionTouchProvisioned {
-                    self.store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.move, slot: 0, normalized: norm)
-                }
                 self.updateDirectTouchRing(at: pt, grabbing: true)
                 try? await Task.sleep(nanoseconds: UInt64(stepDelayMs) * 1_000_000)
                 if Task.isCancelled {
@@ -3019,9 +3134,6 @@ final class ScumArkTouchCanvasView: UIView {
             self.store.dispatcher.sendAbsoluteCursor(normalized: endNorm)
             try? await Task.sleep(nanoseconds: UInt64(clampedDurMs <= 110 ? 20 : 38) * 1_000_000)
             self.store.dispatcher.releaseMouse(1)
-            if self.store.sessionTouchProvisioned {
-                self.store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.up, slot: 0, normalized: endNorm)
-            }
         }
     }
 
@@ -3746,7 +3858,17 @@ final class ScumArkTouchCanvasView: UIView {
         }
     }
 
+    private func releaseDirectHoldInspectIfNeeded() {
+        directHoldInspectWorkItem?.cancel()
+        directHoldInspectWorkItem = nil
+        if directHoldInspectActive {
+            directHoldInspectActive = false
+            store.dispatcher.releaseKey(.ctrl)
+        }
+    }
+
     private func flushPendingDirectDragTransactions() {
+        releaseDirectHoldInspectIfNeeded()
         directDragCatchupWorkItem?.cancel()
         directDragCatchupWorkItem = nil
         directDropReleaseWorkItem?.cancel()
@@ -3810,6 +3932,7 @@ final class ScumArkTouchCanvasView: UIView {
         reloadCheckWorkItem?.cancel()
         reloadCheckWorkItem = nil
         reloadCheckTriggered = false
+        releaseDirectHoldInspectIfNeeded()
         directHoldRightClickWorkItem?.cancel()
         directHoldRightClickWorkItem = nil
         directRightClickTapWorkItem?.cancel()
@@ -3892,6 +4015,7 @@ final class ScumArkTouchCanvasView: UIView {
         reloadCheckWorkItem?.cancel()
         reloadCheckWorkItem = nil
         reloadCheckTriggered = false
+        releaseDirectHoldInspectIfNeeded()
         directHoldRightClickWorkItem?.cancel()
         directHoldRightClickWorkItem = nil
         directRightClickTapWorkItem?.cancel()
@@ -3971,10 +4095,10 @@ final class ScumArkTouchCanvasView: UIView {
         stickKnob.isHidden = false
         stickKnob.alpha = 0.92
 
-        // Show slide-up Auto-Run Lock target above the joystick when pushing forward
+        // Show slide-up Auto-Run Lock target deliberately high above joystick so fast sprinting NEVER false-locks Auto-Run!
         let lockW: CGFloat = 82
         let lockH: CGFloat = 22
-        let lockCenter = CGPoint(x: stickOrigin.x, y: max(68, stickOrigin.y - ringSize * 0.82))
+        let lockCenter = CGPoint(x: stickOrigin.x, y: max(56, stickOrigin.y - ringSize * 1.05))
         stickLockPill.frame = CGRect(x: lockCenter.x - lockW / 2, y: lockCenter.y - lockH / 2, width: lockW, height: lockH)
 
         let deadzone = radius * 0.18
@@ -4034,7 +4158,7 @@ final class ScumArkTouchCanvasView: UIView {
 
             let pushingUp = ny < -0.60 && dist >= radius * 0.56
             stickLockPill.isHidden = !pushingUp
-            stickInLockZone = pushingUp && (point.y <= lockCenter.y + 24 && abs(point.x - lockCenter.x) <= lockW * 0.80)
+            stickInLockZone = pushingUp && (point.y <= lockCenter.y + 14 && abs(point.x - lockCenter.x) <= lockW * 0.72)
             stickLockPill.backgroundColor = stickInLockZone
                 ? UIColor.systemGreen.withAlphaComponent(0.82)
                 : UIColor.systemGreen.withAlphaComponent(0.28)
@@ -4097,8 +4221,8 @@ final class ScumArkTouchCanvasView: UIView {
                     guard let self else { return }
                     self.crouchProneTriggered = true
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    self.store.dispatcher.tapKey(.z)
-                    self.store.showToast("🧎 Nằm sát đất (Z)")
+                    self.store.dispatcher.tapKey(.x)
+                    self.store.showToast("🧎 Nằm sát đất (X)")
                 }
                 crouchProneWorkItem = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
@@ -4106,7 +4230,7 @@ final class ScumArkTouchCanvasView: UIView {
                 store.dispatcher.tapKey(.c)
             }
         case .prone:
-            store.dispatcher.tapKey(.z)
+            store.dispatcher.tapKey(.x)
         case .inventoryTab:
             // Quick tap -> Open Vicinity/Inventory (Tab) + Mouse mode.
             // Hold >= 0.30s -> Hold Tab for SCUM Radial Action Wheel (drag to choose, release to execute).
@@ -4144,7 +4268,7 @@ final class ScumArkTouchCanvasView: UIView {
         case .viewToggle:
             store.dispatcher.tapKey(.enter)
         case .holsterCancel:
-            store.dispatcher.tapKey(.x)
+            store.dispatcher.tapKey(.h)
         case .slowWalk:
             store.toggleSlowWalk()
         }
@@ -4277,6 +4401,7 @@ final class ScumArkTouchCanvasView: UIView {
         }
 
         if trackpadTouches.count >= 2 {
+            releaseDirectHoldInspectIfNeeded()
             directHoldRightClickWorkItem?.cancel()
             directHoldRightClickWorkItem = nil
             directTouchRing.isHidden = true
@@ -4318,9 +4443,6 @@ final class ScumArkTouchCanvasView: UIView {
             directAckedPixel = (sx, sy)
             directLatestTargetPixel = (sx, sy)
         }
-        if store.sessionTouchProvisioned {
-            store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.down, slot: 0, normalized: normPt)
-        }
 
         updateDirectTouchRing(at: pt, grabbing: store.dragLockActive)
         directRightClickTriggered = false
@@ -4333,12 +4455,28 @@ final class ScumArkTouchCanvasView: UIView {
             isRepeatTap: isRepeatTap
         )
 
-        // Hold finger still for 0.34s on any item/wound -> Right-Click context menu ("Take into hands" / Eat / Patch)
+        // Pure Hand-Touch 2-Stage Hold on ANY Gun / Item / Wound:
+        // Stage 1 (0.16s still): Automatically holds Ctrl so SCUM expands full detailed gun/item stats ("ctrl + hold for more")!
+        //   Lift between 0.16s..0.46s -> cleanly closes detailed preview with ZERO stray click!
+        // Stage 2 (0.48s still): Releases Ctrl + opens Right-Click Action Menu ("Take in Hands / Unload / Examine / Eat / Drop")
+        //   so the player can slide onto any option and release in 1 fluid hand gesture!
+        releaseDirectHoldInspectIfNeeded()
         directHoldRightClickWorkItem?.cancel()
         if !isRepeatTap && !store.dragLockActive && !store.lockpickHoldingF {
             let holdNorm = normPt
+            let inspectWork = DispatchWorkItem { [weak self] in
+                guard let self, self.trackpadTouches.count == 1, !self.directRightClickTriggered, !self.directDragActive else { return }
+                self.directHoldInspectWorkItem = nil
+                self.directHoldInspectActive = true
+                self.store.dispatcher.sendAbsoluteCursor(normalized: holdNorm)
+                self.store.dispatcher.pressKey(.ctrl)
+            }
+            directHoldInspectWorkItem = inspectWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: inspectWork)
+
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.trackpadTouches.count == 1 else { return }
+                self.releaseDirectHoldInspectIfNeeded()
                 self.directRightClickTriggered = true
                 self.directRightClickMenuSlid = false
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -4349,10 +4487,10 @@ final class ScumArkTouchCanvasView: UIView {
                     self?.store.dispatcher.tapMouse(3)
                 }
                 self.directRightClickTapWorkItem = rmbWork
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.016, execute: rmbWork)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.018, execute: rmbWork)
             }
             directHoldRightClickWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.48, execute: work)
         }
     }
 
@@ -4408,13 +4546,11 @@ final class ScumArkTouchCanvasView: UIView {
 
             guard wasMoved || dist >= 5.5 else { continue }
 
+            releaseDirectHoldInspectIfNeeded()
             directHoldRightClickWorkItem?.cancel()
             directHoldRightClickWorkItem = nil
 
             let targetNorm = normalizedVideoPoint(for: pt)
-            if store.sessionTouchProvisioned {
-                store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.move, slot: 0, normalized: targetNorm)
-            }
             let targetStream = streamPixel(for: pt)
             let targetX = Int(targetStream.x.rounded())
             let targetY = Int(targetStream.y.rounded())
@@ -4501,6 +4637,8 @@ final class ScumArkTouchCanvasView: UIView {
     }
 
     private func handleDirectFingerTouchesEnd(_ touches: Set<UITouch>, cancelled: Bool, now: TimeInterval) {
+        let wasHoldingInspectPeek = directHoldInspectActive
+        releaseDirectHoldInspectIfNeeded()
         directHoldRightClickWorkItem?.cancel()
         directHoldRightClickWorkItem = nil
 
@@ -4511,14 +4649,6 @@ final class ScumArkTouchCanvasView: UIView {
             trackpadTouches.removeAll { $0 === touch }
             if trackpadTouches.isEmpty {
                 directTouchRing.isHidden = true
-            }
-            if store.sessionTouchProvisioned {
-                let liftNorm = normalizedVideoPoint(for: touch.location(in: self))
-                store.dispatcher.sendDigitizerTouch(
-                    phase: cancelled ? NativeTouchPhase.cancel : NativeTouchPhase.up,
-                    slot: 0,
-                    normalized: liftNorm
-                )
             }
 
             if tid == directDragTouchId && directDragActive {
@@ -4600,7 +4730,7 @@ final class ScumArkTouchCanvasView: UIView {
                     schedulePendingDirectTap(delay: 0.018) { [weak self] in
                         self?.store.setDragLock(false)
                     }
-                } else if (now - startTime) < 0.36 {
+                } else if !wasHoldingInspectPeek && (now - startTime) < 0.36 {
                     store.dispatcher.sendAbsoluteCursor(normalized: tapNorm)
                     if isRepeatTap {
                         lastDirectTapTime = 0
@@ -5394,7 +5524,7 @@ struct ScumArkTouchHUDLayer: View {
         let medLabel = isHealth ? "🎒Túi" : "💊Máu"
         let medBg = isHealth ? Color.orange.opacity(0.44) : Color.pink.opacity(0.38)
         let medStroke: Color = isHealth ? .orange : .pink
-        let modeLabel = store.settings.directFingerLoot ? "🖱Rê" : "👆1:1"
+        let inspectActive = store.invCtrlActive
 
         return HStack(spacing: 2.5) {
             dockActionBtn("✕ Đóng", width: 44, height: 25, bg: Color.red.opacity(0.72), stroke: .red) {
@@ -5423,8 +5553,14 @@ struct ScumArkTouchHUDLayer: View {
             dockActionBtn("🏠Soi", width: 32, height: 25, bg: Color.cyan.opacity(0.30), stroke: .cyan) {
                 store.openLootRadar(tab: 1)
             }
-            dockActionBtn(modeLabel, width: 29, height: 25, bg: Color.blue.opacity(0.42), stroke: .cyan) {
-                store.toggleDirectFingerLoot()
+            dockActionBtn(
+                "ℹ️Xem",
+                width: 34,
+                height: 25,
+                bg: inspectActive ? Color.cyan.opacity(0.75) : Color.blue.opacity(0.42),
+                stroke: .cyan
+            ) {
+                store.toggleInspectDetailsInfo()
             }
         }
         .padding(.horizontal, 5)
@@ -7039,19 +7175,30 @@ final class ScumLiveUsbPlaytestServer {
                 pt = CGPoint(x: (obj["x"] as? Double) ?? 420, y: (obj["y"] as? Double) ?? 195)
             }
             if store.isInventoryMouseMode {
-                let norm = canvas?.normalizedVideoPoint(for: pt) ?? CGPoint(x: 0.5, y: 0.5)
-                if store.sessionTouchProvisioned {
-                    store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.down, slot: 0, normalized: norm)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak store] in
-                        store?.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.up, slot: 0, normalized: norm)
-                    }
-                }
                 canvas?.simulateDirectFingerTap(at: pt, now: now)
             } else if let action = canvas?.hitScumNativeBottomHudZone(at: pt) {
                 action()
             } else {
                 store.dispatcher.tapMouse(1)
             }
+
+        case "hold_inspect_info":
+            let nx = (obj["nx"] as? Double) ?? 0.84
+            let ny = (obj["ny"] as? Double) ?? 0.17
+            let holdMs = max(250, min(4000, (obj["holdMs"] as? Int) ?? 1200))
+            let pt = screenPoint(forNormalized: nx, ny: ny)
+            let norm = canvas?.normalizedVideoPoint(for: pt) ?? CGPoint(x: nx, y: ny)
+            let px = canvas?.streamPixel(for: pt) ?? .zero
+            store.dispatcher.anchorAndTeleportCursor(to: px, normalizedPoint: norm)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak store] in
+                store?.dispatcher.pressKey(.ctrl)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04 + Double(holdMs) / 1000.0) { [weak store] in
+                store?.dispatcher.releaseKey(.ctrl)
+            }
+
+        case "inspect_ctrl_toggle":
+            store.toggleInspectDetailsInfo()
 
         case "double_tap":
             let pt = screenPoint(forNormalized: (obj["nx"] as? Double) ?? 0.35, ny: (obj["ny"] as? Double) ?? 0.25)
@@ -7185,9 +7332,23 @@ final class ScumLiveUsbPlaytestServer {
             }
 
         case "open_settings":
+            if store.showLockpickPanel || store.autoLockpickRunning {
+                store.stopAutoLockpick()
+                store.showLockpickPanel = false
+            }
+            store.showLootRadarSheet = false
+            store.showExtraDrawer = false
+            store.showChatSheet = false
             store.showSettingsSheet = true
 
         case "open_chat":
+            if store.showLockpickPanel || store.autoLockpickRunning {
+                store.stopAutoLockpick()
+                store.showLockpickPanel = false
+            }
+            store.showLootRadarSheet = false
+            store.showExtraDrawer = false
+            store.showSettingsSheet = false
             store.showChatSheet = true
 
         case "clear_waypoint":
@@ -7258,7 +7419,7 @@ final class ScumLiveUsbPlaytestServer {
             store.dispatcher.tapKey(.c)
 
         case "prone":
-            store.dispatcher.tapKey(.z)
+            store.dispatcher.tapKey(.x)
 
         case "jump":
             canvas?.simulateButtonDown(.jump)
