@@ -1102,30 +1102,32 @@ final class ScumArkTouchHUDTests: XCTestCase {
                         .position(x: size.width - 24, y: size.height / 2)
                 }
 
-                // Simulated OpenNOW top-left 3 overlay buttons + compact top-right Stats Pill (real iPhone 12 Pro layout)
-                HStack(alignment: .top, spacing: 10) {
-                    HStack(spacing: 10) {
-                        Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
-                            .overlay(Image(systemName: "gamecontroller.fill").foregroundStyle(.white))
-                        Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
-                            .overlay(Image(systemName: "pip.enter").foregroundStyle(.white))
-                        Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
-                            .overlay(Image(systemName: "slider.horizontal.3").foregroundStyle(.white))
+                // Simulated OpenNOW top-left 3 overlay buttons + compact top-right Stats Pill (auto-hidden in Inventory/Loot mode!)
+                if !store.isInventoryMouseMode || store.isEditingLayout {
+                    HStack(alignment: .top, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
+                                .overlay(Image(systemName: "gamecontroller.fill").foregroundStyle(.white))
+                            Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
+                                .overlay(Image(systemName: "pip.enter").foregroundStyle(.white))
+                            Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
+                                .overlay(Image(systemName: "slider.horizontal.3").foregroundStyle(.white))
+                        }
+                        Spacer()
+                        Text("54:20 left  60 fps  90ms  Wi-Fi  70%")
+                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.black.opacity(0.58), in: Capsule())
+                            .scaleEffect(0.84, anchor: .topTrailing)
+                            .opacity(0.78)
                     }
-                    Spacer()
-                    Text("54:20 left  60 fps  90ms  Wi-Fi  70%")
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.black.opacity(0.58), in: Capsule())
-                        .scaleEffect(0.84, anchor: .topTrailing)
-                        .opacity(0.78)
+                    .padding(.top, 22)
+                    .padding(.leading, max(12, safeInsets.left + 10))
+                    .padding(.trailing, max(12, safeInsets.right + 10))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
-                .padding(.top, 22)
-                .padding(.leading, max(12, safeInsets.left + 12))
-                .padding(.trailing, max(12, safeInsets.right + 12))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                 // REAL ScumArkTouchHUDLayer
                 ScumArkTouchHUDLayer(

@@ -664,13 +664,12 @@ struct StreamerView: View {
                 Color.black
                     .ignoresSafeArea()
 
-                NativeStreamVideoView(coordinator: coordinator).equatable()
-                    .ignoresSafeArea(
-                        .container,
-                        edges: (scumHudStore.isActiveOverlay && scumHudStore.settings.notchSafeFullScreen)
-                            ? .vertical
-                            : .all
-                    )
+                NativeStreamVideoView(
+                    coordinator: coordinator,
+                    notchSafeInsetEnabled: scumHudStore.isActiveOverlay && scumHudStore.settings.notchSafeFullScreen
+                )
+                .equatable()
+                .ignoresSafeArea()
 
                 NativeStreamTouchCaptureView(
                     inputBridge: coordinator.inputBridge,
@@ -723,11 +722,17 @@ struct StreamerView: View {
 
                 VStack {
                     // Three stats positions, so the HUD can be moved off whichever corner the
-                    // current game already uses. The overlay buttons take the opposite side.
+                    // current game already uses. Auto-hide during SCUM Inventory/Loot so VICINITY/Shirt/HANDS stay 100% uncovered!
+                    let hideTopChromeForScumLoot = scumHudStore.isActiveOverlay
+                        && scumHudStore.isInventoryMouseMode
+                        && !scumHudStore.isEditingLayout
+                    let hwLeft = max(proxy.safeAreaInsets.leading, scumHudStore.hardwareSafeInsets.left)
+                    let hwRight = max(proxy.safeAreaInsets.trailing, scumHudStore.hardwareSafeInsets.right)
+
                     HStack(alignment: .top, spacing: 10) {
                         let statsPosition = coordinator.streamerPreferences.statsPosition
 
-                        if !streamChromeHidden {
+                        if !streamChromeHidden && !hideTopChromeForScumLoot {
                             if coordinator.showStatsOverlay, statsPosition == .left {
                                 streamStatsPill
                             }
@@ -753,7 +758,8 @@ struct StreamerView: View {
                         }
                     }
                     .padding(.top, max(22, proxy.safeAreaInsets.top + 8))
-                    .padding(.horizontal, max(12, proxy.safeAreaInsets.leading + 12))
+                    .padding(.leading, max(12, hwLeft + 10))
+                    .padding(.trailing, max(12, hwRight + 10))
 
                     if let notice = coordinator.modeChangeNotice {
                         NativeStreamModePill(notice: notice) {
@@ -6245,16 +6251,21 @@ private final class NativeStreamVideoSink: NSObject, RTCVideoRenderer {
 
 private struct NativeStreamVideoView: UIViewRepresentable, Equatable {
     let coordinator: NativeStreamCoordinator
+    var notchSafeInsetEnabled: Bool = false
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.coordinator === rhs.coordinator }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.coordinator === rhs.coordinator && lhs.notchSafeInsetEnabled == rhs.notchSafeInsetEnabled
+    }
 
     func makeUIView(context: Context) -> NativeStreamRenderView {
         let view = NativeStreamRenderView(frame: .zero)
+        view.notchSafeInsetEnabled = notchSafeInsetEnabled
         coordinator.attachRenderer(view)
         return view
     }
 
     func updateUIView(_ uiView: NativeStreamRenderView, context: Context) {
+        uiView.notchSafeInsetEnabled = notchSafeInsetEnabled
         coordinator.attachRenderer(uiView)
     }
 }
@@ -6268,6 +6279,13 @@ private final class NativeStreamRenderView: UIView {
     private var filteredMetalView: NativeStreamFilteredMetalView?
     private var filteredRendererActive = false
     private var stretchStreamToFill = false
+    var notchSafeInsetEnabled = false {
+        didSet {
+            if oldValue != notchSafeInsetEnabled {
+                setNeedsLayout()
+            }
+        }
+    }
     private var videoCodec: NativeStreamVideoCodec = .h264
     private var streamSharpeningEnabled = false
     private var streamSharpeningAmount = 0.25
@@ -6333,11 +6351,30 @@ private final class NativeStreamRenderView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        setNeedsLayout()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        pictureInPictureDisplayLayer.frame = bounds
-        videoContainerView.bounds = CGRect(origin: .zero, size: bounds.size)
-        videoContainerView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let winInsets = ScumHardwareSafeArea.windowInsets(for: self)
+        let leftCutout = notchSafeInsetEnabled ? winInsets.left : 0
+        let rightCutout = notchSafeInsetEnabled ? winInsets.right : 0
+        let activeRect = CGRect(
+            x: leftCutout,
+            y: 0,
+            width: max(1, bounds.width - leftCutout - rightCutout),
+            height: bounds.height
+        )
+        pictureInPictureDisplayLayer.frame = activeRect
+        videoContainerView.bounds = CGRect(origin: .zero, size: activeRect.size)
+        videoContainerView.center = CGPoint(x: activeRect.midX, y: activeRect.midY)
         metalVideoView.frame = videoContainerView.bounds
         filteredMetalView?.frame = videoContainerView.bounds
         applyViewportTransform()
