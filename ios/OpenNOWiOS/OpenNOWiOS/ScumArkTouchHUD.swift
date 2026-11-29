@@ -6427,8 +6427,11 @@ final class ScumLiveUsbPlaytestServer {
         guard listener == nil else { return }
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
-        guard let port = NWEndpoint.Port(rawValue: 48921),
-              let nw = try? NWListener(using: params, on: port) else { return }
+        // Bind ONLY to the device loopback interface: usbmuxd delivers USB-cable connections to 127.0.0.1,
+        // so other devices on the same Wi-Fi/LAN can never reach this playtest bridge.
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: 48921)
+        params.requiredInterfaceType = .loopback
+        guard let nw = try? NWListener(using: params) else { return }
         nw.newConnectionHandler = { [weak self] conn in
             Task { @MainActor [weak self] in
                 self?.accept(conn)
@@ -6443,7 +6446,33 @@ final class ScumLiveUsbPlaytestServer {
         listener = nil
     }
 
+    static func isLoopbackPeer(_ endpoint: NWEndpoint) -> Bool {
+        guard case let .hostPort(host, _) = endpoint else { return false }
+        switch host {
+        case .ipv4(let addr):
+            return addr.isLoopback
+        case .ipv6(let addr):
+            if addr.isLoopback { return true }
+            // IPv4-mapped loopback (::ffff:127.x.x.x)
+            let raw = addr.rawValue
+            if raw.count == 16 {
+                let mappedPrefix: [UInt8] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff]
+                return Array(raw.prefix(12)) == mappedPrefix && raw[raw.startIndex + 12] == 127
+            }
+            return false
+        case .name(let name, _):
+            return name == "localhost" || name == "127.0.0.1" || name == "::1"
+        @unknown default:
+            return false
+        }
+    }
+
     private func accept(_ conn: NWConnection) {
+        // Defense in depth: drop any connection that does not originate from loopback (USB via usbmuxd).
+        guard Self.isLoopbackPeer(conn.endpoint) else {
+            conn.cancel()
+            return
+        }
         conn.start(queue: .main)
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
             Task { @MainActor [weak self] in
