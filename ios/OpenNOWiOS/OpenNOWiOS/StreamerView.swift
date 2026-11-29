@@ -665,7 +665,12 @@ struct StreamerView: View {
                     .ignoresSafeArea()
 
                 NativeStreamVideoView(coordinator: coordinator).equatable()
-                    .ignoresSafeArea()
+                    .ignoresSafeArea(
+                        .container,
+                        edges: (scumHudStore.isActiveOverlay && scumHudStore.settings.notchSafeFullScreen)
+                            ? .vertical
+                            : .all
+                    )
 
                 NativeStreamTouchCaptureView(
                     inputBridge: coordinator.inputBridge,
@@ -826,11 +831,19 @@ struct StreamerView: View {
             .task(id: coordinator.sessionID) {
                 coordinator.handleScenePhase(scenePhase)
                 coordinator.start(viewportSize: proxy.size)
-                coordinator.bindScumLockpickVisionSensor(scumHudStore.lockpickVisionSensor)
+                coordinator.bindScumVisionSensors(
+                    lockpickSensor: scumHudStore.lockpickVisionSensor,
+                    inventoryWatcher: scumHudStore.inventoryWatcher
+                )
                 scumHudStore.livePingMsProvider = { [weak coordinator] in
                     coordinator?.currentPingMs ?? 120
                 }
                 scumHudStore.configureForSession(gameTitle: coordinator.gameTitle, inputBridge: coordinator.inputBridge)
+                if scumHudStore.isEnabled
+                    && scumHudStore.settings.notchSafeFullScreen
+                    && !coordinator.streamerPreferences.stretchStreamToFill {
+                    coordinator.setStretchStreamToFill(true)
+                }
             }
             .onChangeCompat(of: scenePhase) { newPhase in
                 coordinator.handleScenePhase(newPhase)
@@ -3334,9 +3347,13 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
         statsSnapshot.pingMs
     }
 
-    func bindScumLockpickVisionSensor(_ sensor: ScumLockpickVisionSensor) {
-        videoSink.onLockpickPixelBuffer = { [weak sensor] pixelBuffer in
-            sensor?.ingestPixelBuffer(pixelBuffer)
+    func bindScumVisionSensors(
+        lockpickSensor: ScumLockpickVisionSensor,
+        inventoryWatcher: ScumPostInteractInventoryWatcher
+    ) {
+        videoSink.onLockpickPixelBuffer = { [weak lockpickSensor, weak inventoryWatcher] pixelBuffer in
+            lockpickSensor?.ingestPixelBuffer(pixelBuffer)
+            inventoryWatcher?.ingestPixelBuffer(pixelBuffer)
         }
     }
 

@@ -572,9 +572,27 @@ final class ScumArkTouchHUDTests: XCTestCase {
             var lootedIntoBackpack: Set<String> = []
             var medicalPanelOpen = false
             var woundContextMenuOpened = false
+            var takeIntoHandsPopupRect: CGRect?
+            var itemTakenIntoHands: String?
+            var absolutePacketsReceived: Int = 0
+            var simulateHostEPPDistortion = false
             var screwdriverAngle: Double = 0
             var lockOpened = false
             var carDistanceDriven: Int = 0
+
+            private func checkUE4DragThreshold() {
+                if lmbDown, activeDraggedItem == nil, let pid = pressedItemId, let item = vicinityItems[pid] {
+                    let dist = hypot(cursor.x - mouseDownOrigin.x, cursor.y - mouseDownOrigin.y)
+                    if dist >= 5.0 {
+                        if item.rect.insetBy(dx: -6, dy: -6).contains(cursor) {
+                            activeDraggedItem = item
+                        } else {
+                            // Fast-flick bug: jumped straight off the tiny 1x1 slot without priming drag!
+                            pressedItemId = nil
+                        }
+                    }
+                }
+            }
 
             func consume(_ data: Data) {
                 var bytes = [UInt8](data)
@@ -599,31 +617,36 @@ final class ScumArkTouchHUDTests: XCTestCase {
                         heldKeys.remove(vk)
                     }
 
+                case 5: // MouseAbsolute (0x0800 MOUSEEVENTF_ABSOLUTE — immune to Windows EPP & 720p/1080p mismatch!)
+                    guard bytes.count == 22 else { return }
+                    let cx = UInt16(bytes[4]) << 8 | UInt16(bytes[5])
+                    let cy = UInt16(bytes[6]) << 8 | UInt16(bytes[7])
+                    let flags = UInt16(bytes[8]) << 8 | UInt16(bytes[9])
+                    let vw = max(UInt16(1), UInt16(bytes[10]) << 8 | UInt16(bytes[11]))
+                    let vh = max(UInt16(1), UInt16(bytes[12]) << 8 | UInt16(bytes[13]))
+                    if (flags & 0x0800) != 0 {
+                        absolutePacketsReceived += 1
+                        cursor.x = min(max((CGFloat(cx) / CGFloat(vw)) * desktopSize.width, 0), desktopSize.width)
+                        cursor.y = min(max((CGFloat(cy) / CGFloat(vh)) * desktopSize.height, 0), desktopSize.height)
+                        checkUE4DragThreshold()
+                    }
+
                 case 7: // MouseRelative
                     guard bytes.count == 22 else { return }
-                    let dx = CGFloat(Int16(bitPattern: UInt16(bytes[4]) << 8 | UInt16(bytes[5])))
-                    let dy = CGFloat(Int16(bitPattern: UInt16(bytes[6]) << 8 | UInt16(bytes[7])))
+                    let rawDx = CGFloat(Int16(bitPattern: UInt16(bytes[4]) << 8 | UInt16(bytes[5])))
+                    let rawDy = CGFloat(Int16(bitPattern: UInt16(bytes[6]) << 8 | UInt16(bytes[7])))
+                    let eppGain: CGFloat = (simulateHostEPPDistortion && hypot(rawDx, rawDy) > 25) ? 1.75 : 1.0
+                    let dx = rawDx * eppGain
+                    let dy = rawDy * eppGain
                     cursor.x = min(max(cursor.x + dx, 0), desktopSize.width)
                     cursor.y = min(max(cursor.y + dy, 0), desktopSize.height)
 
                     if heldKeys.contains(0x46) { // Holding F during lockpicking
-                        screwdriverAngle += Double(dx) * 0.25
+                        screwdriverAngle += Double(rawDx) * 0.25
                         if screwdriverAngle >= 20 { lockOpened = true }
                     }
 
-                    // Strict UE4 Slate Drag Detection:
-                    // Must cross 5px from mouseDownOrigin BEFORE jumping completely outside the item's hit box!
-                    if lmbDown, activeDraggedItem == nil, let pid = pressedItemId, let item = vicinityItems[pid] {
-                        let dist = hypot(cursor.x - mouseDownOrigin.x, cursor.y - mouseDownOrigin.y)
-                        if dist >= 5.0 {
-                            if item.rect.insetBy(dx: -6, dy: -6).contains(cursor) {
-                                activeDraggedItem = item
-                            } else {
-                                // Fast-flick bug: jumped straight off the tiny 1x1 slot without priming drag!
-                                pressedItemId = nil
-                            }
-                        }
-                    }
+                    checkUE4DragThreshold()
 
                 case 8: // MouseButtonDown
                     guard bytes.count >= 5 else { return }
@@ -631,11 +654,19 @@ final class ScumArkTouchHUDTests: XCTestCase {
                     if btn == 1 {
                         lmbDown = true
                         mouseDownOrigin = cursor
+                        if let popup = takeIntoHandsPopupRect, popup.contains(cursor) {
+                            itemTakenIntoHands = "take_into_hands_ok"
+                            takeIntoHandsPopupRect = nil
+                        }
                         pressedItemId = vicinityItems.values.first(where: { $0.rect.contains(cursor) })?.id
                     } else if btn == 3 {
                         rmbDown = true
                         if medicalPanelOpen && bleedingWoundRect.contains(cursor) {
                             woundContextMenuOpened = true
+                        }
+                        if let item = vicinityItems.values.first(where: { $0.rect.contains(cursor) }) {
+                            // SCUM spawns "Take into hands" context row right below/beside right-clicked item
+                            takeIntoHandsPopupRect = CGRect(x: item.rect.minX + 12, y: item.rect.maxY + 8, width: 130, height: 26)
                         }
                     }
 
@@ -1207,6 +1238,19 @@ final class ScumArkTouchHUDTests: XCTestCase {
             }
             s.toastText = nil
         }
+        try await renderScenario(filename: "14-fps-post-f-container-bar.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.postInteractLootPromptVisible = true
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "15-fps-live-turn-compass.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.settings.currentMapSector = "B3"
+            if let route = ScumLootIntelligenceDB.nearestPOIs(fromSector: "B3", category: .policeEarlyGuns).first {
+                s.pinLootRoute(route)
+            }
+            s.syncPlayerHeading(45)
+            s.showHeadingSyncBar = true
+            s.toastText = nil
+        }
     }
 
     // MARK: - 5B. Comprehensive Loot Radar, Compass Math & Cross-Feature State-Machine Stress Test
@@ -1467,6 +1511,212 @@ final class ScumArkTouchHUDTests: XCTestCase {
             OpenNOWStore.isRetryableZoneLaunchError(CloudMatchSessionLimitError(sessions: [], code: "LIMIT")),
             "Active session limit must NOT spin up another zone session"
         )
+    }
+
+    // MARK: - 7. Notch-Safe Fullscreen, "Take into hands" Absolute Touch, F-Container Sync, Scroll Sprint & Live Turn Compass
+
+    func testNotchSafeFullScreenTakeIntoHandsScrollSprintContainerFAndLiveTurnGuidance() async throws {
+        let (bridge, sink) = makeBridgeAndSink()
+        let store = ScumArkHudStore()
+        store.settings = ScumArkSettings()
+        store.configureForSession(gameTitle: "SCUM", inputBridge: bridge)
+
+        // 1. iPhone 12 Pro Notch-Safe Full-Screen (844x390 total, 47pt left notch -> 797x390 active 100% video area)
+        XCTAssertTrue(store.settings.notchSafeFullScreen, "Notch-Safe Full-Screen must be enabled by default for SCUM")
+        let canvas = ScumArkTouchCanvasView(store: store)
+        canvas.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        canvas.testOverrideSafeAreaInsets = UIEdgeInsets(top: 0, left: 47, bottom: 21, right: 0)
+        canvas.geometryProvider = {
+            NativeStreamTouchGeometry(
+                streamSize: CGSize(width: 1280, height: 720),
+                stretchToFill: true
+            )
+        }
+        canvas.layoutIfNeeded()
+
+        let leftEdgeNorm = canvas.normalizedVideoPoint(for: CGPoint(x: 47, y: 0))
+        let centerNorm = canvas.normalizedVideoPoint(for: CGPoint(x: 47 + 797.0 * 0.5, y: 195))
+        let rightEdgeNorm = canvas.normalizedVideoPoint(for: CGPoint(x: 844, y: 390))
+        XCTAssertEqual(leftEdgeNorm.x, 0.0, accuracy: 0.001, "x=47 right after the Notch must map to video X=0.0")
+        XCTAssertEqual(leftEdgeNorm.y, 0.0, accuracy: 0.001)
+        XCTAssertEqual(centerNorm.x, 0.5, accuracy: 0.002)
+        XCTAssertEqual(centerNorm.y, 0.5, accuracy: 0.002)
+        XCTAssertEqual(rightEdgeNorm.x, 1.0, accuracy: 0.001, "x=844 opposite edge must fill 100% to video X=1.0")
+        XCTAssertEqual(rightEdgeNorm.y, 1.0, accuracy: 0.001, "y=390 bottom edge must fill 100% to video Y=1.0")
+
+        // 2. "Take into hands" Right-Click + Context Menu Click under brutal 1.75x Windows EPP distortion & 1080p/720p mismatch
+        let server = {
+            // Verify via RI type-5 (0x0800) + RI type-7 packet stream
+            var cursor = CGPoint(x: 960, y: 540)
+            let itemRect = CGRect(x: 260, y: 520, width: 40, height: 40)
+            var popupRect: CGRect?
+            var tookIntoHands = false
+            var sawType5 = 0
+            return (
+                consumeAll: { (packets: [RecordingStreamInputSink.Packet]) in
+                    for p in packets {
+                        var bytes = [UInt8](p.data)
+                        if bytes.first == 0x22 { bytes.removeFirst() }
+                        guard bytes.count >= 4 else { continue }
+                        let t = (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[$1]) << ($1 * 8) }
+                        switch t {
+                        case 5:
+                            guard bytes.count == 22 else { continue }
+                            let cx = UInt16(bytes[4]) << 8 | UInt16(bytes[5])
+                            let cy = UInt16(bytes[6]) << 8 | UInt16(bytes[7])
+                            let flags = UInt16(bytes[8]) << 8 | UInt16(bytes[9])
+                            let vw = max(UInt16(1), UInt16(bytes[10]) << 8 | UInt16(bytes[11]))
+                            let vh = max(UInt16(1), UInt16(bytes[12]) << 8 | UInt16(bytes[13]))
+                            if (flags & 0x0800) != 0 {
+                                sawType5 += 1
+                                cursor = CGPoint(
+                                    x: (CGFloat(cx) / CGFloat(vw)) * 1920.0,
+                                    y: (CGFloat(cy) / CGFloat(vh)) * 1080.0
+                                )
+                            }
+                        case 7:
+                            guard bytes.count == 22 else { continue }
+                            let dx = CGFloat(Int16(bitPattern: UInt16(bytes[4]) << 8 | UInt16(bytes[5]))) * 1.75 // Distorted by Windows EPP!
+                            let dy = CGFloat(Int16(bitPattern: UInt16(bytes[6]) << 8 | UInt16(bytes[7]))) * 1.75
+                            cursor = CGPoint(x: min(max(cursor.x + dx, 0), 1920), y: min(max(cursor.y + dy, 0), 1080))
+                        case 8:
+                            guard bytes.count >= 5 else { continue }
+                            if bytes[4] == 3, itemRect.contains(cursor) {
+                                popupRect = CGRect(x: itemRect.minX + 12, y: itemRect.maxY + 8, width: 130, height: 26)
+                            } else if bytes[4] == 1, let pop = popupRect, pop.contains(cursor) {
+                                tookIntoHands = true
+                            }
+                        default:
+                            break
+                        }
+                    }
+                },
+                result: { (tookIntoHands, sawType5) }
+            )
+        }()
+
+        store.overlayMode = .inventory
+        canvas.syncFromStore()
+        sink.reset()
+
+        func notchFinger(forDesktop pt: CGPoint) -> CGPoint {
+            CGPoint(x: 47.0 + (pt.x / 1920.0) * 797.0, y: (pt.y / 1080.0) * 390.0)
+        }
+        let itemTouch = notchFinger(forDesktop: CGPoint(x: 280, y: 540))
+        store.dispatcher.anchorAndTeleportCursor(
+            to: canvas.streamPixel(for: itemTouch),
+            normalizedPoint: canvas.normalizedVideoPoint(for: itemTouch)
+        )
+        store.dispatcher.tapMouse(3) // Right-click opens SCUM context menu ("Take into hands")
+        try await Task.sleep(nanoseconds: 70_000_000)
+
+        let takeInHandsTouch = notchFinger(forDesktop: CGPoint(x: 320, y: 580))
+        canvas.simulateDirectFingerTap(at: takeInHandsTouch, now: 500.0)
+        try await Task.sleep(nanoseconds: 70_000_000)
+        server.consumeAll(sink.packets)
+        let (tookIntoHands, sawType5) = server.result()
+        XCTAssertGreaterThan(sawType5, 0, "Must emit RI opcode 5 (0x0800) absolute pointer packets")
+        XCTAssertTrue(tookIntoHands, "Tapping 'Take into hands' must hit exact pixel even when Windows EPP distorts relative deltas")
+
+        // 3. Pressing F on a crate/corpse -> Post-F Helper + Auto-Vision switch to .inventory WITHOUT Tab desync!
+        store.returnToFpsWithoutKey()
+        canvas.syncFromStore()
+        sink.reset()
+        canvas.simulateButtonDown(.interact)
+        canvas.simulateButtonUp(.interact)
+        XCTAssertTrue(store.postInteractLootPromptVisible, "Pressing F in FPS must surface 1-tap Container Helper bar")
+
+        func makeTestBGRAFrame(sideLuma: UInt8, centerLuma: UInt8) throws -> CVPixelBuffer {
+            var pb: CVPixelBuffer?
+            let status = CVPixelBufferCreate(kCFAllocatorDefault, 160, 90, kCVPixelFormatType_32BGRA, nil, &pb)
+            XCTAssertEqual(status, kCVReturnSuccess)
+            let buf = try XCTUnwrap(pb)
+            CVPixelBufferLockBaseAddress(buf, [])
+            defer { CVPixelBufferUnlockBaseAddress(buf, []) }
+            let bpr = CVPixelBufferGetBytesPerRow(buf)
+            let ptr = try XCTUnwrap(CVPixelBufferGetBaseAddress(buf)).assumingMemoryBound(to: UInt8.self)
+            for y in 0..<90 {
+                for x in 0..<160 {
+                    let nx = Double(x) / 160.0
+                    let v = (nx <= 0.24 || nx >= 0.74) ? sideLuma : centerLuma
+                    let o = y * bpr + x * 4
+                    ptr[o] = v
+                    ptr[o + 1] = v
+                    ptr[o + 2] = v
+                    ptr[o + 3] = 255
+                }
+            }
+            return buf
+        }
+
+        let brightWorldFrame = try makeTestBGRAFrame(sideLuma: 128, centerLuma: 135)
+        let scumContainerOpenFrame = try makeTestBGRAFrame(sideLuma: 22, centerLuma: 120)
+        let t0 = ProcessInfo.processInfo.systemUptime
+        store.inventoryWatcher.ingestPixelBuffer(brightWorldFrame, now: t0 + 0.05)       // Baseline during "Searching..."
+        store.inventoryWatcher.ingestPixelBuffer(scumContainerOpenFrame, now: t0 + 0.45) // Container panels appear!
+        try await Task.sleep(nanoseconds: 60_000_000)
+
+        XCTAssertEqual(store.overlayMode, .inventory, "Vision watcher must auto-switch HUD to .inventory when SCUM opens container")
+        XCTAssertTrue(store.settings.directFingerLoot, "Auto-switched container mode must enable 1:1 Direct Finger Loot")
+        XCTAssertFalse(store.postInteractLootPromptVisible)
+        let tabPacketsDuringAutoSwitch = sink.packets.compactMap { decodeKeyEvent($0.data) }.filter { $0.vk == 0x09 }
+        XCTAssertTrue(tabPacketsDuringAutoSwitch.isEmpty, "Auto-switching on F-opened container must emit ZERO Tab keys (no inversion!)")
+
+        // Closing via closeContainerWhileStayingInFps must send Tab while staying in .fps
+        store.returnToFpsWithoutKey()
+        store.armPostInteractContainerHelper()
+        sink.reset()
+        store.closeContainerWhileStayingInFps()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(store.overlayMode, .fps)
+        XCTAssertFalse(store.postInteractLootPromptVisible)
+        XCTAssertEqual(sink.packets.compactMap { decodeKeyEvent($0.data) }.filter { $0.vk == 0x09 && $0.type == 3 }.count, 1)
+
+        // 4. Real SCUM Fast Sprint via Scroll Wheel Up (+6 notches) & NO Shift+W Auto-Walk trap!
+        sink.reset()
+        let stickOrigin = CGPoint(x: 170, y: 290)
+        canvas.simulateJoystickDrag(origin: stickOrigin, to: CGPoint(x: 170, y: 250)) // Push >56% radius forward
+        XCTAssertTrue(canvas.isJoystickSprintLatched, "Outer joystick push must latch SCUM Sprint")
+        canvas.simulateJoystickRelease()
+
+        var wheelUpDeltaSum = 0
+        var shiftKeyEvents = 0
+        for p in sink.packets {
+            if let k = decodeKeyEvent(p.data), k.vk == 0xa0 { shiftKeyEvents += 1 }
+            if let t = decodePacketType(p.data), t == 10 {
+                var bytes = [UInt8](p.data)
+                if bytes.first == 0x22 { bytes.removeFirst() }
+                if bytes.count == 22 {
+                    let wheel = Int(Int16(bitPattern: UInt16(bytes[6]) << 8 | UInt16(bytes[7])))
+                    if wheel > 0 { wheelUpDeltaSum += wheel }
+                }
+            }
+        }
+        XCTAssertGreaterThan(wheelUpDeltaSum, 0, "Pushing joystick forward must scroll mouse wheel UP to engage SCUM Sprint")
+        XCTAssertEqual(shiftKeyEvents, 0, "Joystick must NOT hold Shift (Shift+W in SCUM toggles slow Auto-Walk!)")
+
+        // 5. Live Turn-by-Turn GPS Compass (Quay Phải -> Đúng Hướng Chạy Thẳng -> Quay Trái)
+        store.syncPlayerHeading(0) // Facing North (0°)
+        XCTAssertTrue(store.headingCalibrated)
+        let turnRight = store.turnGuidance(toward: 90) // Target East (90°)
+        XCTAssertFalse(turnRight.onTrack)
+        XCTAssertTrue(turnRight.text.contains("QUAY PHẢI 90°"), "Got: \(turnRight.text)")
+
+        // Player swipes right-thumb camera right (+90° / 0.165 deg-per-mickey ≈ 545 mickeys)
+        store.dispatcher.moveMouse(dx: 545, dy: 0)
+        let onTarget = store.turnGuidance(toward: 90)
+        XCTAssertTrue(onTarget.onTrack, "Heading ~90° toward 90° target must report onTrack! Got: \(onTarget.text)")
+        XCTAssertTrue(onTarget.text.contains("ĐÚNG HƯỚNG"), "Got: \(onTarget.text)")
+
+        // Player turns further right to ~135° (+45° / 0.165 ≈ 273 mickeys) -> HUD tells them to turn back LEFT ~45°!
+        store.dispatcher.moveMouse(dx: 273, dy: 0)
+        let turnLeft = store.turnGuidance(toward: 90)
+        XCTAssertFalse(turnLeft.onTrack)
+        XCTAssertTrue(turnLeft.text.contains("QUAY TRÁI"), "Got: \(turnLeft.text)")
+
+        store.releaseAllInputs()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        try assertAllPacketsValidForNativeNVST(sink.packets)
     }
 }
 

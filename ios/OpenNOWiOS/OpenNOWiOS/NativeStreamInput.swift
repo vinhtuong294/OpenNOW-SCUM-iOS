@@ -160,6 +160,7 @@ final class NativeStreamInputEncoder {
         static let heartbeat: UInt32 = 2
         static let keyDown: UInt32 = 3
         static let keyUp: UInt32 = 4
+        static let mouseAbsolute: UInt32 = 5
         static let mouseRelative: UInt32 = 7
         static let mouseButtonDown: UInt32 = 8
         static let mouseButtonUp: UInt32 = 9
@@ -205,6 +206,25 @@ final class NativeStreamInputEncoder {
         Self.writeInt16BE(Self.clampInt16(dy), to: &bytes, at: 6)
         Self.writeUInt16BE(0, to: &bytes, at: 8)
         Self.writeUInt32BE(0, to: &bytes, at: 10)
+        Self.writeUInt64BE(Self.timestampUs(), to: &bytes, at: 14)
+        return wrapMouseMove(Data(bytes))
+    }
+
+    /// Encodes a capture-verified Geronimo/NVST RI type-5 absolute pointer move (`0x0800` flag).
+    /// Maps `(x / viewportWidth, y / viewportHeight)` directly onto the host's absolute desktop
+    /// space without Windows Enhance Pointer Precision (EPP) acceleration drift.
+    func encodeAbsoluteMouseMove(x: Int, y: Int, viewportWidth: Int, viewportHeight: Int) -> Data {
+        let vw = UInt16(min(max(viewportWidth, 1), Int(UInt16.max)))
+        let vh = UInt16(min(max(viewportHeight, 1), Int(UInt16.max)))
+        let cx = UInt16(min(max(x, 0), Int(vw) - 1))
+        let cy = UInt16(min(max(y, 0), Int(vh) - 1))
+        var bytes = [UInt8](repeating: 0, count: 22)
+        Self.writeUInt32LE(EventType.mouseAbsolute, to: &bytes, at: 0)
+        Self.writeUInt16BE(cx, to: &bytes, at: 4)
+        Self.writeUInt16BE(cy, to: &bytes, at: 6)
+        Self.writeUInt16BE(0x0800, to: &bytes, at: 8)
+        Self.writeUInt16BE(vw, to: &bytes, at: 10)
+        Self.writeUInt16BE(vh, to: &bytes, at: 12)
         Self.writeUInt64BE(Self.timestampUs(), to: &bytes, at: 14)
         return wrapMouseMove(Data(bytes))
     }
@@ -948,6 +968,20 @@ final class NativeStreamInputBridge {
     func sendRawReliableMouseMove(dx: Int, dy: Int) {
         guard dx != 0 || dy != 0 else { return }
         sink?.sendReliableInput(encoder.encodeMouseMove(dx: dx, dy: dy))
+    }
+
+    /// Teleports the remote cursor directly to `(x, y)` inside `(viewportWidth, viewportHeight)`
+    /// via RI opcode 5 (`0x0800` absolute pointer), immune to Windows mouse acceleration.
+    func sendAbsoluteMouseMove(x: Int, y: Int, viewportWidth: Int, viewportHeight: Int) {
+        guard viewportWidth > 0, viewportHeight > 0 else { return }
+        sink?.sendReliableInput(
+            encoder.encodeAbsoluteMouseMove(
+                x: x,
+                y: y,
+                viewportWidth: viewportWidth,
+                viewportHeight: viewportHeight
+            )
+        )
     }
 
     /// Sends one batch of finger updates. Reliable, because a dropped lift leaves a finger stuck
@@ -1878,6 +1912,7 @@ final class NativeStreamInputBridge {
     func detach() {}
     func sendTouchMouseMove(dx: CGFloat, dy: CGFloat) {}
     func sendRawReliableMouseMove(dx: Int, dy: Int) {}
+    func sendAbsoluteMouseMove(x: Int, y: Int, viewportWidth: Int, viewportHeight: Int) {}
     @discardableResult
     func sendNativeTouch(_ records: [NativeTouchRecord]) -> Bool { false }
     func sendMouseButton(_ button: Int, pressed: Bool) {}

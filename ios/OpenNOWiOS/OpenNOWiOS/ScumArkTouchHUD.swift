@@ -174,6 +174,129 @@ final class ScumLockpickVisionSensor: @unchecked Sendable {
     }
 }
 
+/// Lightweight 5Hz vision helper active ONLY during the 4.5s window right after pressing `F` ("Search")
+/// in FPS mode: detects when SCUM's circular "Searching..." timer finishes and opens the dual-column
+/// dark translucent `VICINITY` + `INVENTORY` overlay so 1:1 Finger Touch-Loot activates automatically.
+final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
+    private let lock = NSLock()
+    private var armedAt: TimeInterval = 0
+    private var expiresAt: TimeInterval = 0
+    private var lastCheckAt: TimeInterval = 0
+    private var baselineLeft: [Float] = []
+    private var baselineRight: [Float] = []
+    var onInventoryDetected: (@Sendable () -> Void)?
+
+    func arm(duration: TimeInterval = 4.6) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        armedAt = now
+        expiresAt = now + duration
+        lastCheckAt = 0
+        baselineLeft.removeAll(keepingCapacity: true)
+        baselineRight.removeAll(keepingCapacity: true)
+        lock.unlock()
+    }
+
+    func disarm() {
+        lock.lock()
+        expiresAt = 0
+        baselineLeft.removeAll(keepingCapacity: true)
+        baselineRight.removeAll(keepingCapacity: true)
+        lock.unlock()
+    }
+
+    func ingestPixelBuffer(_ pixelBuffer: CVPixelBuffer, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        lock.lock()
+        guard now < expiresAt else {
+            lock.unlock()
+            return
+        }
+        guard (now - lastCheckAt) >= 0.18 else {
+            lock.unlock()
+            return
+        }
+        lastCheckAt = now
+        let startedAt = armedAt
+        let needBaseline = baselineLeft.isEmpty
+        lock.unlock()
+
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return }
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        let isPlanar = CVPixelBufferIsPlanar(pixelBuffer)
+        let width = isPlanar ? CVPixelBufferGetWidthOfPlane(pixelBuffer, 0) : CVPixelBufferGetWidth(pixelBuffer)
+        let height = isPlanar ? CVPixelBufferGetHeightOfPlane(pixelBuffer, 0) : CVPixelBufferGetHeight(pixelBuffer)
+        let bpr = isPlanar ? CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0) : CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard width >= 64, height >= 64, bpr > 0,
+              let rawBase = (isPlanar ? CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) : CVPixelBufferGetBaseAddress(pixelBuffer)) else {
+            return
+        }
+        let bytes = rawBase.assumingMemoryBound(to: UInt8.self)
+        let is16Bit = isPlanar && (bpr >= width * 2)
+
+        func luma(_ nx: Double, _ ny: Double) -> Float {
+            let cx = min(max(Int((nx * Double(width)).rounded()), 0), width - 1)
+            let cy = min(max(Int((ny * Double(height)).rounded()), 0), height - 1)
+            if isPlanar {
+                return is16Bit ? Float(bytes[cy * bpr + cx * 2 + 1]) : Float(bytes[cy * bpr + cx])
+            }
+            let o = cy * bpr + min(cx * 4, max(0, bpr - 4))
+            return 0.0722 * Float(bytes[o]) + 0.7152 * Float(bytes[o + 1]) + 0.2126 * Float(bytes[o + 2])
+        }
+
+        // Sample SCUM's left VICINITY panel (x: 0.04..0.19, y: 0.16..0.76) & right INVENTORY panel (x: 0.77..0.94, y: 0.16..0.76)
+        var leftSample: [Float] = []
+        var rightSample: [Float] = []
+        leftSample.reserveCapacity(48)
+        rightSample.reserveCapacity(48)
+        for ry in 0..<8 {
+            let ny = 0.16 + Double(ry) / 7.0 * 0.60
+            for rx in 0..<6 {
+                leftSample.append(luma(0.04 + Double(rx) / 5.0 * 0.15, ny))
+                rightSample.append(luma(0.77 + Double(rx) / 5.0 * 0.17, ny))
+            }
+        }
+
+        if needBaseline {
+            lock.lock()
+            baselineLeft = leftSample
+            baselineRight = rightSample
+            lock.unlock()
+            return
+        }
+
+        guard (now - startedAt) >= 0.16 else { return }
+
+        lock.lock()
+        let bLeft = baselineLeft
+        let bRight = baselineRight
+        lock.unlock()
+
+        func stats(_ arr: [Float]) -> (mean: Float, std: Float) {
+            guard !arr.isEmpty else { return (0, 999) }
+            let m = arr.reduce(0, +) / Float(arr.count)
+            let v = arr.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Float(arr.count)
+            return (m, sqrt(v))
+        }
+
+        let sL = stats(leftSample)
+        let sR = stats(rightSample)
+        let diffL = ScumLockpickVisionSensor.meanAbsDiff(leftSample, bLeft)
+        let diffR = ScumLockpickVisionSensor.meanAbsDiff(rightSample, bRight)
+
+        // SCUM's translucent dark inventory backdrop dims both side columns into a flat dark-slate band
+        // (mean luma 8..52, low spatial variance, simultaneous change on BOTH left and right edges).
+        let looksLikeScumPanels = (sL.mean >= 6 && sL.mean <= 54 && sR.mean >= 6 && sR.mean <= 54)
+            && (sL.std <= 18.0 && sR.std <= 20.0)
+            && (diffL >= 7.5 && diffR >= 7.5)
+
+        if looksLikeScumPanels {
+            disarm()
+            onInventoryDetected?()
+        }
+    }
+}
+
 // MARK: - SCUM PC Key Definitions
 
 enum ScumPCKey: String, CaseIterable, Hashable {
@@ -252,6 +375,9 @@ enum ScumPCKey: String, CaseIterable, Hashable {
 @MainActor
 final class ScumInputDispatcher {
     weak var inputBridge: NativeStreamInputBridge?
+    var onRelativeCameraYaw: ((CGFloat) -> Void)?
+    static let absoluteViewportWidth = 3840
+    static let absoluteViewportHeight = 2160
     private var keyRefCounts: [ScumPCKey: Int] = [:]
     private var mouseRefCounts: [Int: Int] = [:]
     private var activeJoystickKeys: Set<ScumPCKey> = []
@@ -364,6 +490,7 @@ final class ScumInputDispatcher {
 
     func moveMouse(dx: CGFloat, dy: CGFloat) {
         guard dx != 0 || dy != 0 else { return }
+        if dx != 0 { onRelativeCameraYaw?(dx) }
         inputBridge?.sendTouchMouseMove(dx: dx, dy: dy)
     }
 
@@ -372,15 +499,33 @@ final class ScumInputDispatcher {
         inputBridge?.sendRawReliableMouseMove(dx: dx, dy: dy)
     }
 
-    /// Anchors the remote Windows cursor to the top-left (0, 0) corner and steps to the exact
-    /// stream pixel over the ordered reliable channel for 1:1 direct finger drag-and-drop.
-    func anchorAndTeleportCursor(to streamPixel: CGPoint) {
+    /// Dual-locked 1:1 finger positioning:
+    /// 1. Anchors `(0, 0)` and steps to the exact desktop pixel (`1920x1080` default) over ordered reliable RI type 7.
+    /// 2. Immediately emits capture-verified RI type 5 (`0x0800` `MOUSEEVENTF_ABSOLUTE`) in `3840x2160` normalized space,
+    ///    which pins the Windows OS cursor directly to `(nx, ny)` without Windows EPP acceleration or resolution mismatch!
+    func anchorAndTeleportCursor(to streamPixel: CGPoint, normalizedPoint: CGPoint? = nil) {
         let targetX = max(0, Int(streamPixel.x.rounded()))
         let targetY = max(0, Int(streamPixel.y.rounded()))
         inputBridge?.sendRawReliableMouseMove(dx: -4096, dy: -4096)
         if targetX != 0 || targetY != 0 {
             inputBridge?.sendRawReliableMouseMove(dx: targetX, dy: targetY)
         }
+        if let norm = normalizedPoint {
+            sendAbsoluteCursor(normalized: norm)
+        }
+    }
+
+    func sendAbsoluteCursor(normalized: CGPoint) {
+        let nx = min(max(normalized.x, 0), 1)
+        let ny = min(max(normalized.y, 0), 1)
+        let ax = min(Self.absoluteViewportWidth - 1, max(0, Int((nx * CGFloat(Self.absoluteViewportWidth - 1)).rounded())))
+        let ay = min(Self.absoluteViewportHeight - 1, max(0, Int((ny * CGFloat(Self.absoluteViewportHeight - 1)).rounded())))
+        inputBridge?.sendAbsoluteMouseMove(
+            x: ax,
+            y: ay,
+            viewportWidth: Self.absoluteViewportWidth,
+            viewportHeight: Self.absoluteViewportHeight
+        )
     }
 
     func scrollWheel(notches: Int) {
@@ -1049,6 +1194,7 @@ enum ScumLootIntelligenceDB {
 struct ScumArkSettings: Codable, Equatable {
     var fpsSensitivity: Double = 1.65
     var mouseSensitivity: Double = 1.90
+    var notchSafeFullScreen: Bool = true
     var directFingerLoot: Bool = true
     var directTouchScale: Double = 1.0
     var autoLockpickMode: ScumAutoLockpickMode = .aiGoldSolver
@@ -1099,6 +1245,10 @@ final class ScumArkHudStore: ObservableObject {
     @Published var showLootRadarSheet: Bool = false
     @Published var lootRadarTab: Int = 0 // 0 = Nearest GPS Map, 1 = Building Pre-Loot Scanner
     @Published var pinnedLootWaypoint: ScumLootRouteResult? = nil
+    @Published var estimatedHeadingDeg: Double = 0
+    @Published var headingCalibrated: Bool = false
+    @Published var showHeadingSyncBar: Bool = false
+    @Published var postInteractLootPromptVisible: Bool = false
     @Published var isEditingLayout: Bool = false
     @Published var showExtraDrawer: Bool = false
     @Published var showChatSheet: Bool = false
@@ -1128,9 +1278,12 @@ final class ScumArkHudStore: ObservableObject {
 
     let dispatcher = ScumInputDispatcher()
     let lockpickVisionSensor = ScumLockpickVisionSensor()
+    let inventoryWatcher = ScumPostInteractInventoryWatcher()
     var livePingMsProvider: (() -> Int) = { 120 }
     private var autoLockpickTask: Task<Void, Never>?
     private var toastWorkItem: DispatchWorkItem?
+    private var postInteractPromptWorkItem: DispatchWorkItem?
+    private var focusCompassWorkItem: DispatchWorkItem?
     private var configuredSessionGame: String?
     private var scrollRepeatTimer: Timer?
     private var activeScrollDirection: Int?
@@ -1143,6 +1296,18 @@ final class ScumArkHudStore: ObservableObject {
 
     init() {
         loadSettings()
+        dispatcher.onRelativeCameraYaw = { [weak self] dx in
+            guard let self, self.overlayMode == .fps else { return }
+            // Track live camera yaw (0..360°) so the HUD Turn-Director updates in real time as the player looks around
+            let next = (self.estimatedHeadingDeg + Double(dx) * 0.165).truncatingRemainder(dividingBy: 360.0)
+            self.estimatedHeadingDeg = next < 0 ? next + 360.0 : next
+        }
+        inventoryWatcher.onInventoryDetected = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.isEnabled, self.overlayMode == .fps else { return }
+                self.enterInventoryTouchWithoutKey(autoDetected: true)
+            }
+        }
     }
 
     func refreshGyroState() {
@@ -1237,6 +1402,12 @@ final class ScumArkHudStore: ObservableObject {
     }
 
     private func dismissFloatingModalsForModeSwitch() {
+        inventoryWatcher.disarm()
+        postInteractPromptWorkItem?.cancel()
+        postInteractPromptWorkItem = nil
+        if postInteractLootPromptVisible {
+            postInteractLootPromptVisible = false
+        }
         if showLockpickPanel || autoLockpickRunning {
             stopAutoLockpick()
             showLockpickPanel = false
@@ -1246,6 +1417,76 @@ final class ScumArkHudStore: ObservableObject {
         }
         if showExtraDrawer {
             showExtraDrawer = false
+        }
+    }
+
+    /// Activated right after tapping `F` in FPS mode: arms the 4.6s SCUM container-open vision watcher
+    /// AND shows a 1-tap floating helper bar (`[👆 Chạm Kéo Đồ] [✕ Đóng Hòm]`) so opening crates/corpses
+    /// with `F` never desynchronizes `Tab` or traps the player!
+    func armPostInteractContainerHelper() {
+        guard overlayMode == .fps, !isDrivingMode else { return }
+        inventoryWatcher.arm(duration: 4.6)
+        postInteractPromptWorkItem?.cancel()
+        postInteractLootPromptVisible = true
+        let work = DispatchWorkItem { [weak self] in
+            self?.postInteractLootPromptVisible = false
+        }
+        postInteractPromptWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.5, execute: work)
+    }
+
+    /// Switches HUD straight into 1:1 Direct Finger Touch-Loot mode WITHOUT pressing `Tab`
+    /// (used when SCUM already opened the Inventory/Container screen via `F` "Search"!).
+    func enterInventoryTouchWithoutKey(autoDetected: Bool = false) {
+        dismissFloatingModalsForModeSwitch()
+        settings.directFingerLoot = true
+        overlayMode = .inventory
+        releaseMovementAndCombatStates()
+        refreshGyroState()
+        showToast(autoDetected ? "👆 Đã tự bật Chạm Kéo Đồ 1:1" : "👆 Chạm & Kéo đồ trực tiếp 1:1")
+    }
+
+    /// Closes an `F`-opened SCUM container by sending `Tab` while keeping HUD in `.fps` mode (zero desync!).
+    func closeContainerWhileStayingInFps() {
+        inventoryWatcher.disarm()
+        postInteractPromptWorkItem?.cancel()
+        postInteractLootPromptVisible = false
+        dispatcher.tapKey(.tab)
+        overlayMode = .fps
+        releaseMovementAndCombatStates()
+        showToast("Đã đóng Hòm đồ")
+    }
+
+    func syncPlayerHeading(_ degrees: Double) {
+        let norm = ((degrees.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
+        estimatedHeadingDeg = norm
+        headingCalibrated = true
+        showHeadingSyncBar = false
+        let dir = ScumLootIntelligenceDB.compassDirection(for: Int(norm.rounded()))
+        showToast("🧭 Đã khóa hướng nhìn: \(dir.arrow) \(dir.name) (\(Int(norm.rounded()))°)")
+    }
+
+    /// Holds Right Mouse Button for 2.2s in FPS to trigger SCUM's built-in Awareness/Focus compass at top of screen.
+    func pulseInGameAwarenessCompass() {
+        focusCompassWorkItem?.cancel()
+        dispatcher.pressMouse(3)
+        showToast("👁 Đang giữ Chuột Phải 2s hiện La bàn SCUM trên đỉnh màn hình...")
+        let work = DispatchWorkItem { [weak self] in
+            self?.dispatcher.releaseMouse(3)
+        }
+        focusCompassWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    func turnGuidance(toward targetDegrees: Int) -> (deltaDeg: Int, text: String, onTrack: Bool) {
+        let current = Int(estimatedHeadingDeg.rounded())
+        let signedDelta = ((targetDegrees - current + 540) % 360) - 180
+        if abs(signedDelta) <= 15 {
+            return (signedDelta, "⬆️ ĐÚNG HƯỚNG • CHẠY THẲNG!", true)
+        } else if signedDelta < 0 {
+            return (signedDelta, "↩️ QUAY TRÁI \(abs(signedDelta))°", false)
+        } else {
+            return (signedDelta, "↪️ QUAY PHẢI \(signedDelta)°", false)
         }
     }
 
@@ -1403,12 +1644,13 @@ final class ScumArkHudStore: ObservableObject {
         guard autoRunActive != active else { return }
         autoRunActive = active
         if active {
+            // In SCUM, movement speed is governed by Mouse Scroll Wheel (NOT holding Shift — Shift+W toggles Auto-Walk!).
+            // Slam scroll wheel +6 notches to 100% Max Sprint first, then hold W cleanly.
+            dispatcher.scrollWheel(notches: 6)
             dispatcher.pressKey(.w)
-            dispatcher.pressKey(.shift)
-            showToast("Khóa chạy tự động: BẬT")
+            showToast("⚡ Khóa chạy nhanh tối đa: BẬT")
         } else {
             dispatcher.releaseKey(.w)
-            dispatcher.releaseKey(.shift)
         }
     }
 
@@ -1970,6 +2212,11 @@ final class ScumArkHudStore: ObservableObject {
     /// Releases wire-level keyboard/mouse/gyro resources immediately without mutating SwiftUI
     /// `@Published` properties synchronously (safe to call from `dismantleUIView` / `layoutSubviews`).
     func releaseWireInputsOnly() {
+        inventoryWatcher.disarm()
+        postInteractPromptWorkItem?.cancel()
+        postInteractPromptWorkItem = nil
+        focusCompassWorkItem?.cancel()
+        focusCompassWorkItem = nil
         autoLockpickTask?.cancel()
         autoLockpickTask = nil
         lockpickVisionSensor.setEnabled(false)
@@ -1983,6 +2230,7 @@ final class ScumArkHudStore: ObservableObject {
     }
 
     func resetPublishedToggleFlags() {
+        if postInteractLootPromptVisible { postInteractLootPromptVisible = false }
         if autoRunActive { autoRunActive = false }
         if adsToggledOn { adsToggledOn = false }
         if leanState != .none { leanState = .none }
@@ -2276,6 +2524,7 @@ final class ScumArkTouchCanvasView: UIView {
     private var stickActive = false
     private var stickInLockZone = false
     private var stickSprintLatched = false
+    private var currentJoystickPaceGear: Int = 0 // 0=idle, 1=walk, 2=jog, 3=maxSprint (SCUM Scroll-Wheel Pace)
     private var tabRadialWorkItem: DispatchWorkItem?
     private var tabRadialHeld = false
 
@@ -2297,6 +2546,7 @@ final class ScumArkTouchCanvasView: UIView {
     private var directDragActive = false
     private var directDragPriming = false
     private var directRightClickTriggered = false
+    private var directRightClickMenuSlid = false
     private var directHoldRightClickWorkItem: DispatchWorkItem?
     private var directDragCatchupWorkItem: DispatchWorkItem?
     private var directDropReleaseWorkItem: DispatchWorkItem?
@@ -2358,13 +2608,47 @@ final class ScumArkTouchCanvasView: UIView {
     }
     var renderedStickFrame: CGRect { stickBaseRing.frame }
 
-    func streamPixel(for viewPoint: CGPoint) -> CGPoint {
+    private var rawHorizontalNotchInsets: (left: CGFloat, right: CGFloat) {
+        if let override = testOverrideSafeAreaInsets {
+            return (override.left, override.right)
+        }
+        let winInsets = window?.safeAreaInsets ?? .zero
+        return (
+            max(hostSafeAreaInsets.left, safeAreaInsets.left, winInsets.left),
+            max(hostSafeAreaInsets.right, safeAreaInsets.right, winInsets.right)
+        )
+    }
+
+    /// Maps any physical screen touch onto `[0..1, 0..1]` inside the rendered SCUM video frame,
+    /// accounting for Notch-Safe Full-Screen (`chỉ chừa tai thỏ`), aspect-fit bars, and pinch zoom.
+    func normalizedVideoPoint(for viewPoint: CGPoint) -> CGPoint {
         let viewSize = bounds.size
         guard viewSize.width > 0, viewSize.height > 0 else { return .zero }
         let geom = geometryProvider?() ?? NativeStreamTouchGeometry()
         let effectiveStreamSize = (geom.streamSize.width > 0 && geom.streamSize.height > 0)
             ? geom.streamSize
             : viewSize
+
+        if store.settings.notchSafeFullScreen && geom.stretchToFill {
+            let notch = rawHorizontalNotchInsets
+            let activeWidth = max(1, viewSize.width - notch.left - notch.right)
+            let localTouch = CGPoint(x: viewPoint.x - notch.left, y: viewPoint.y)
+            let activeSize = CGSize(width: activeWidth, height: viewSize.height)
+            let mapped = NativeTouchGeometry.streamPoint(
+                touch: localTouch,
+                viewSize: activeSize,
+                streamSize: effectiveStreamSize,
+                stretchToFill: true,
+                zoomScale: geom.zoomScale,
+                zoomOffset: geom.zoomOffset,
+                clamp: true
+            )
+            return CGPoint(
+                x: min(max(mapped.x / effectiveStreamSize.width, 0), 1),
+                y: min(max(mapped.y / effectiveStreamSize.height, 0), 1)
+            )
+        }
+
         let mapped = NativeTouchGeometry.streamPoint(
             touch: viewPoint,
             viewSize: viewSize,
@@ -2374,8 +2658,25 @@ final class ScumArkTouchCanvasView: UIView {
             zoomOffset: geom.zoomOffset,
             clamp: true
         )
+        return CGPoint(
+            x: min(max(mapped.x / effectiveStreamSize.width, 0), 1),
+            y: min(max(mapped.y / effectiveStreamSize.height, 0), 1)
+        )
+    }
+
+    func streamPixel(for viewPoint: CGPoint) -> CGPoint {
+        let viewSize = bounds.size
+        guard viewSize.width > 0, viewSize.height > 0 else { return .zero }
+        let geom = geometryProvider?() ?? NativeStreamTouchGeometry()
+        let effectiveStreamSize = (geom.streamSize.width > 0 && geom.streamSize.height > 0)
+            ? geom.streamSize
+            : viewSize
+        let norm = normalizedVideoPoint(for: viewPoint)
         let scale = CGFloat(store.settings.directTouchScale)
-        return CGPoint(x: mapped.x * scale, y: mapped.y * scale)
+        return CGPoint(
+            x: norm.x * effectiveStreamSize.width * scale,
+            y: norm.y * effectiveStreamSize.height * scale
+        )
     }
 
     func simulateJoystickDrag(origin: CGPoint, to point: CGPoint) {
@@ -2389,6 +2690,7 @@ final class ScumArkTouchCanvasView: UIView {
         stickActive = false
         stickInLockZone = false
         stickSprintLatched = false
+        currentJoystickPaceGear = 0
         stickLockPill.isHidden = true
         store.dispatcher.setJoystickKeys([])
         if shouldLock { store.setAutoRun(true) }
@@ -2403,13 +2705,14 @@ final class ScumArkTouchCanvasView: UIView {
     func simulateDrivingButtonUp(_ id: ScumDrivingButtonID) { handleDrivingButtonUp(id) }
 
     /// Deterministic end-to-end simulation of a 1:1 direct finger touch drag-and-drop across the screen,
-    /// including UE4 Slate's 8px drag-trigger nudge so fast single-frame flicks on tiny 1x1 items always grab.
+    /// emitting both reliable relative anchoring and RI opcode 5 (`0x0800`) absolute cursor coordinates.
     func simulateDirectFingerDrag(from start: CGPoint, through waypoints: [CGPoint] = [], to end: CGPoint) {
         flushPendingDirectDragTransactions()
+        let startNorm = normalizedVideoPoint(for: start)
         let startStream = streamPixel(for: start)
         let sx = Int(startStream.x.rounded())
         let sy = Int(startStream.y.rounded())
-        store.dispatcher.anchorAndTeleportCursor(to: startStream)
+        store.dispatcher.anchorAndTeleportCursor(to: startStream, normalizedPoint: startNorm)
         directAckedPixel = (sx, sy)
         directLatestTargetPixel = (sx, sy)
         store.dispatcher.pressMouse(1)
@@ -2430,11 +2733,17 @@ final class ScumArkTouchCanvasView: UIView {
                     directAckedPixel.x += nx
                     directAckedPixel.y += ny
                     store.dispatcher.sendRawMouseDelta(dx: nx, dy: ny)
+                    let nudgeNorm = CGPoint(
+                        x: min(max(startNorm.x + CGFloat(nx) / 1920.0, 0), 1),
+                        y: min(max(startNorm.y + CGFloat(ny) / 1080.0, 0), 1)
+                    )
+                    store.dispatcher.sendAbsoluteCursor(normalized: nudgeNorm)
                 }
             }
         }
 
         for pt in allPoints {
+            let norm = normalizedVideoPoint(for: pt)
             let target = streamPixel(for: pt)
             let tx = Int(target.x.rounded())
             let ty = Int(target.y.rounded())
@@ -2445,6 +2754,7 @@ final class ScumArkTouchCanvasView: UIView {
                 directLatestTargetPixel = (tx, ty)
                 store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
             }
+            store.dispatcher.sendAbsoluteCursor(normalized: norm)
         }
         store.dispatcher.releaseMouse(1)
     }
@@ -2455,8 +2765,9 @@ final class ScumArkTouchCanvasView: UIView {
         let isRepeat = (now - lastDirectTapTime) < 0.38
             && hypot(point.x - lastDirectTapScreenPoint.x, point.y - lastDirectTapScreenPoint.y) < 28
         if !isRepeat {
+            let norm = normalizedVideoPoint(for: point)
             let px = streamPixel(for: point)
-            store.dispatcher.anchorAndTeleportCursor(to: px)
+            store.dispatcher.anchorAndTeleportCursor(to: px, normalizedPoint: norm)
             directAckedPixel = (Int(px.x.rounded()), Int(px.y.rounded()))
             directLatestTargetPixel = directAckedPixel
             lastDirectTapTime = now
@@ -2998,6 +3309,7 @@ final class ScumArkTouchCanvasView: UIView {
                 stickActive = false
                 stickInLockZone = false
                 stickSprintLatched = false
+                currentJoystickPaceGear = 0
                 stickLockPill.isHidden = true
                 store.dispatcher.setJoystickKeys([])
                 if shouldLockAutoRun {
@@ -3062,6 +3374,7 @@ final class ScumArkTouchCanvasView: UIView {
         directDragTouchId = nil
         directDragActive = false
         directRightClickTriggered = false
+        directRightClickMenuSlid = false
         directTouchRing.isHidden = true
         lastDirectTapTime = 0
         oneFingerDragTouchId = nil
@@ -3072,6 +3385,7 @@ final class ScumArkTouchCanvasView: UIView {
         stickActive = false
         stickInLockZone = false
         stickSprintLatched = false
+        currentJoystickPaceGear = 0
         stickLockPill.isHidden = true
         for (_, node) in buttonNodes {
             node.isHighlightedState = false
@@ -3135,28 +3449,52 @@ final class ScumArkTouchCanvasView: UIView {
             if nx < -0.35 { desiredKeys.insert(.a) }
             if nx > 0.35  { desiredKeys.insert(.d) }
 
-            // Schmitt-trigger hysteresis for Sprint (Shift): engage >= 66%, keep latched until < 46%.
-            // Eliminates thumb-edge Shift flickering that caused erratic sprint speed in SCUM.
-            if store.settings.joystickAutoSprint && desiredKeys.contains(.w) {
-                if !stickSprintLatched && dist >= radius * 0.66 {
+            // SCUM Real Movement Pacing (Scroll Wheel controls Walk -> Jog -> Sprint, NOT holding Shift!):
+            // Engage Max Sprint >= 56% radius (latch down to 42%) and immediately scroll wheel UP (+6 notches)
+            // so the character never stays stuck in SCUM's slow walk!
+            if store.settings.joystickAutoSprint && !desiredKeys.isEmpty {
+                if !stickSprintLatched && dist >= radius * 0.56 {
                     stickSprintLatched = true
-                } else if stickSprintLatched && dist < radius * 0.46 {
+                } else if stickSprintLatched && dist < radius * 0.42 {
                     stickSprintLatched = false
+                }
+
+                let targetGear: Int
+                if stickSprintLatched {
+                    targetGear = 3
+                } else if dist >= radius * 0.34 {
+                    targetGear = 2
+                } else {
+                    targetGear = 1
+                }
+
+                if targetGear != currentJoystickPaceGear {
+                    if targetGear == 3 {
+                        store.dispatcher.scrollWheel(notches: 6)
+                    } else if targetGear == 2 {
+                        if currentJoystickPaceGear == 3 {
+                            store.dispatcher.scrollWheel(notches: -2)
+                        } else {
+                            store.dispatcher.scrollWheel(notches: 3)
+                        }
+                    } else if currentJoystickPaceGear >= 2 {
+                        store.dispatcher.scrollWheel(notches: -4)
+                    }
+                    currentJoystickPaceGear = targetGear
                 }
             } else {
                 stickSprintLatched = false
             }
 
             if stickSprintLatched {
-                desiredKeys.insert(.shift)
-                stickKnob.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.78)
+                stickKnob.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.84)
             } else {
                 stickKnob.backgroundColor = UIColor.white.withAlphaComponent(0.55)
             }
 
-            let pushingUp = ny < -0.65 && dist >= radius * 0.65
+            let pushingUp = ny < -0.60 && dist >= radius * 0.56
             stickLockPill.isHidden = !pushingUp
-            stickInLockZone = pushingUp && (point.y <= lockCenter.y + 22 && abs(point.x - lockCenter.x) <= lockW * 0.75)
+            stickInLockZone = pushingUp && (point.y <= lockCenter.y + 24 && abs(point.x - lockCenter.x) <= lockW * 0.80)
             stickLockPill.backgroundColor = stickInLockZone
                 ? UIColor.systemGreen.withAlphaComponent(0.82)
                 : UIColor.systemGreen.withAlphaComponent(0.28)
@@ -3164,9 +3502,15 @@ final class ScumArkTouchCanvasView: UIView {
             stickLockPill.isHidden = true
             stickInLockZone = false
             stickSprintLatched = false
+            currentJoystickPaceGear = 0
             stickKnob.backgroundColor = UIColor.white.withAlphaComponent(0.42)
         }
 
+        if !desiredKeys.isEmpty && store.postInteractLootPromptVisible {
+            // Player resumed walking -> dismiss post-F container prompt cleanly
+            store.inventoryWatcher.disarm()
+            store.postInteractLootPromptVisible = false
+        }
         store.dispatcher.setJoystickKeys(desiredKeys)
     }
 
@@ -3249,6 +3593,7 @@ final class ScumArkTouchCanvasView: UIView {
             }
         case .interact:
             store.dispatcher.releaseKey(.f)
+            store.armPostInteractContainerHelper()
         case .reload:
             store.dispatcher.releaseKey(.r)
         case .jump:
@@ -3360,8 +3705,9 @@ final class ScumArkTouchCanvasView: UIView {
             let p0 = trackpadTouches[0].location(in: self)
             let p1 = trackpadTouches[1].location(in: self)
             let mid = CGPoint(x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2)
+            let midNorm = normalizedVideoPoint(for: mid)
             let midStream = streamPixel(for: mid)
-            store.dispatcher.anchorAndTeleportCursor(to: midStream)
+            store.dispatcher.anchorAndTeleportCursor(to: midStream, normalizedPoint: midNorm)
             let mx = Int(midStream.x.rounded())
             let my = Int(midStream.y.rounded())
             directAckedPixel = (mx, my)
@@ -3376,12 +3722,13 @@ final class ScumArkTouchCanvasView: UIView {
         guard let touch = touches.first else { return }
         let pt = touch.location(in: self)
         let tid = ObjectIdentifier(touch)
+        let normPt = normalizedVideoPoint(for: pt)
         let streamPt = streamPixel(for: pt)
-        let isRepeatTap = (now - lastDirectTapTime) < 0.38
+        let isRepeatTap = (now - lastDirectTapTime) < 0.40
             && hypot(pt.x - lastDirectTapScreenPoint.x, pt.y - lastDirectTapScreenPoint.y) < 28
 
         if !isRepeatTap {
-            store.dispatcher.anchorAndTeleportCursor(to: streamPt)
+            store.dispatcher.anchorAndTeleportCursor(to: streamPt, normalizedPoint: normPt)
             let sx = Int(streamPt.x.rounded())
             let sy = Int(streamPt.y.rounded())
             directAckedPixel = (sx, sy)
@@ -3390,6 +3737,7 @@ final class ScumArkTouchCanvasView: UIView {
 
         updateDirectTouchRing(at: pt, grabbing: store.dragLockActive)
         directRightClickTriggered = false
+        directRightClickMenuSlid = false
         roles[tid] = .directTouch(
             startScreen: pt,
             startStream: streamPt,
@@ -3398,18 +3746,22 @@ final class ScumArkTouchCanvasView: UIView {
             isRepeatTap: isRepeatTap
         )
 
-        // Hold finger still for 0.42s on any item/wound -> Right-Click context menu (Treat / Patch / Repair / Eat)
+        // Hold finger still for 0.34s on any item/wound -> Right-Click context menu ("Take into hands" / Eat / Patch)
         directHoldRightClickWorkItem?.cancel()
         if !isRepeatTap && !store.dragLockActive && !store.lockpickHoldingF {
+            let holdNorm = normPt
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.trackpadTouches.count == 1 else { return }
                 self.directRightClickTriggered = true
-                self.directTouchRing.isHidden = true
+                self.directRightClickMenuSlid = false
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                self.store.dispatcher.tapMouse(3)
+                self.store.dispatcher.sendAbsoluteCursor(normalized: holdNorm)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                    self?.store.dispatcher.tapMouse(3)
+                }
             }
             directHoldRightClickWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: work)
         }
     }
 
@@ -3441,23 +3793,48 @@ final class ScumArkTouchCanvasView: UIView {
             }
             let pt = touch.location(in: self)
             let dist = hypot(pt.x - startScreen.x, pt.y - startScreen.y)
-            guard wasMoved || dist >= 6.0 else { continue }
+
+            // Support fluid Hold (0.34s) -> Slide onto "Take into hands" -> Release to execute in 1 gesture!
+            if directRightClickTriggered {
+                let menuNorm = normalizedVideoPoint(for: pt)
+                let menuStream = streamPixel(for: pt)
+                let mx = Int(menuStream.x.rounded())
+                let my = Int(menuStream.y.rounded())
+                let dx = mx - directAckedPixel.x
+                let dy = my - directAckedPixel.y
+                if dx != 0 || dy != 0 {
+                    directAckedPixel = (mx, my)
+                    directLatestTargetPixel = (mx, my)
+                    store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
+                }
+                store.dispatcher.sendAbsoluteCursor(normalized: menuNorm)
+                updateDirectTouchRing(at: pt, grabbing: true)
+                if dist >= 16.0 {
+                    directRightClickMenuSlid = true
+                }
+                continue
+            }
+
+            guard wasMoved || dist >= 5.5 else { continue }
 
             directHoldRightClickWorkItem?.cancel()
             directHoldRightClickWorkItem = nil
-            if directRightClickTriggered { continue }
 
+            let targetNorm = normalizedVideoPoint(for: pt)
             let targetStream = streamPixel(for: pt)
             let targetX = Int(targetStream.x.rounded())
             let targetY = Int(targetStream.y.rounded())
             directLatestTargetPixel = (targetX, targetY)
 
             if !wasMoved {
+                let startNorm = normalizedVideoPoint(for: startScreen)
                 if isRepeatTap {
-                    store.dispatcher.anchorAndTeleportCursor(to: startStream)
+                    store.dispatcher.anchorAndTeleportCursor(to: startStream, normalizedPoint: startNorm)
                     let sx = Int(startStream.x.rounded())
                     let sy = Int(startStream.y.rounded())
                     directAckedPixel = (sx, sy)
+                } else {
+                    store.dispatcher.sendAbsoluteCursor(normalized: startNorm)
                 }
                 if !directDragActive && !store.dragLockActive && !store.lockpickHoldingF {
                     directDragActive = true
@@ -3467,9 +3844,8 @@ final class ScumArkTouchCanvasView: UIView {
                 }
 
                 // UE4 Slate Fast-Flick Safeguard:
-                // Send a small 8px drag-initiation nudge inside the 1x1 item slot first, then sweep
-                // the remaining distance 18ms later (1 game frame at 60fps) so UE4 NativeOnDragDetected
-                // always locks onto small items (bullets, bobby pins, rags) even on lightning-fast swipes.
+                // Send an 8px drag-initiation nudge inside the item slot first, then sweep to current finger
+                // 18ms later (1 game frame) so UE4 NativeOnDragDetected always grabs tiny 1x1 items cleanly.
                 let rawDx = targetX - directAckedPixel.x
                 let rawDy = targetY - directAckedPixel.y
                 let pixelJump = hypot(Double(rawDx), Double(rawDy))
@@ -3480,9 +3856,15 @@ final class ScumArkTouchCanvasView: UIView {
                         directAckedPixel.x += nx
                         directAckedPixel.y += ny
                         store.dispatcher.sendRawMouseDelta(dx: nx, dy: ny)
+                        let nudgeNorm = CGPoint(
+                            x: min(max(startNorm.x + CGFloat(nx) / 1920.0, 0), 1),
+                            y: min(max(startNorm.y + CGFloat(ny) / 1080.0, 0), 1)
+                        )
+                        store.dispatcher.sendAbsoluteCursor(normalized: nudgeNorm)
                     }
                     directDragPriming = true
                     directDragCatchupWorkItem?.cancel()
+                    let latestNorm = targetNorm
                     let catchup = DispatchWorkItem { [weak self] in
                         guard let self, self.directDragPriming else { return }
                         self.directDragPriming = false
@@ -3492,12 +3874,16 @@ final class ScumArkTouchCanvasView: UIView {
                             self.directAckedPixel = self.directLatestTargetPixel
                             self.store.dispatcher.sendRawMouseDelta(dx: remX, dy: remY)
                         }
+                        self.store.dispatcher.sendAbsoluteCursor(normalized: latestNorm)
                     }
                     directDragCatchupWorkItem = catchup
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.018, execute: catchup)
-                } else if rawDx != 0 || rawDy != 0 {
-                    directAckedPixel = (targetX, targetY)
-                    store.dispatcher.sendRawMouseDelta(dx: rawDx, dy: rawDy)
+                } else {
+                    if rawDx != 0 || rawDy != 0 {
+                        directAckedPixel = (targetX, targetY)
+                        store.dispatcher.sendRawMouseDelta(dx: rawDx, dy: rawDy)
+                    }
+                    store.dispatcher.sendAbsoluteCursor(normalized: targetNorm)
                 }
             } else if !directDragPriming {
                 let dx = targetX - directAckedPixel.x
@@ -3506,6 +3892,7 @@ final class ScumArkTouchCanvasView: UIView {
                     directAckedPixel = (targetX, targetY)
                     store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
                 }
+                store.dispatcher.sendAbsoluteCursor(normalized: targetNorm)
             }
 
             updateDirectTouchRing(at: pt, grabbing: directDragActive || store.dragLockActive)
@@ -3543,22 +3930,25 @@ final class ScumArkTouchCanvasView: UIView {
                     continue
                 }
 
-                let endStream = streamPixel(for: touch.location(in: self))
+                let endPt = touch.location(in: self)
+                let endNorm = normalizedVideoPoint(for: endPt)
+                let endStream = streamPixel(for: endPt)
                 let tx = Int(endStream.x.rounded())
                 let ty = Int(endStream.y.rounded())
                 directLatestTargetPixel = (tx, ty)
 
                 if directDragPriming {
-                    // Finger flicked & lifted within < 18ms! Let the +18ms catchup arrive at destination,
-                    // then settle 20ms so UE4's Backpack/Chest grid highlights green before releasing LMB.
                     directPendingDropRelease = true
                     let dropWork = DispatchWorkItem { [weak self] in
                         guard let self, self.directPendingDropRelease else { return }
                         self.directPendingDropRelease = false
-                        self.store.dispatcher.releaseMouse(1)
+                        self.store.dispatcher.sendAbsoluteCursor(normalized: endNorm)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.018) { [weak self] in
+                            self?.store.dispatcher.releaseMouse(1)
+                        }
                     }
                     directDropReleaseWorkItem = dropWork
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.038, execute: dropWork)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.026, execute: dropWork)
                 } else {
                     let dx = tx - directAckedPixel.x
                     let dy = ty - directAckedPixel.y
@@ -3566,7 +3956,7 @@ final class ScumArkTouchCanvasView: UIView {
                         directAckedPixel = (tx, ty)
                         store.dispatcher.sendRawMouseDelta(dx: dx, dy: dy)
                     }
-                    // 20ms 1-frame settle at destination slot before LMB Up so UE4 registers OnDragOver -> OnDrop
+                    store.dispatcher.sendAbsoluteCursor(normalized: endNorm)
                     directPendingDropRelease = true
                     let dropWork = DispatchWorkItem { [weak self] in
                         guard let self, self.directPendingDropRelease else { return }
@@ -3574,29 +3964,48 @@ final class ScumArkTouchCanvasView: UIView {
                         self.store.dispatcher.releaseMouse(1)
                     }
                     directDropReleaseWorkItem = dropWork
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.020, execute: dropWork)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.022, execute: dropWork)
                 }
                 continue
             }
 
             if directRightClickTriggered {
+                let shouldSelectContextItem = !cancelled && directRightClickMenuSlid
+                let releaseNorm = normalizedVideoPoint(for: touch.location(in: self))
                 directRightClickTriggered = false
+                directRightClickMenuSlid = false
+                if shouldSelectContextItem {
+                    store.dispatcher.sendAbsoluteCursor(normalized: releaseNorm)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.018) { [weak self] in
+                        self?.store.dispatcher.tapMouse(1)
+                    }
+                }
                 continue
             }
 
             if !wasTwoFinger, !cancelled,
                case .directTouch(let startScreen, _, let startTime, let moved, let isRepeatTap) = role,
                !moved {
+                let tapNorm = normalizedVideoPoint(for: startScreen)
                 if store.dragLockActive {
-                    store.setDragLock(false)
-                } else if (now - startTime) < 0.35 {
+                    store.dispatcher.sendAbsoluteCursor(normalized: tapNorm)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.018) { [weak self] in
+                        self?.store.setDragLock(false)
+                    }
+                } else if (now - startTime) < 0.36 {
+                    store.dispatcher.sendAbsoluteCursor(normalized: tapNorm)
                     if isRepeatTap {
                         lastDirectTapTime = 0
-                        store.dispatcher.doubleTapMouse(1)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                            self?.store.dispatcher.doubleTapMouse(1)
+                        }
                     } else {
                         lastDirectTapTime = now
                         lastDirectTapScreenPoint = startScreen
-                        store.dispatcher.tapMouse(1)
+                        // 16ms hover frame ensures UE4 Slate highlights "Take into hands" / button before LMB Down
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in
+                            self?.store.dispatcher.tapMouse(1)
+                        }
                     }
                 }
             }
@@ -3778,6 +4187,16 @@ struct ScumArkTouchHUDLayer: View {
                             .offset(x: topOffsetX)
                         }
 
+                        if store.postInteractLootPromptVisible,
+                           store.overlayMode == .fps,
+                           !store.showLockpickPanel,
+                           !store.showExtraDrawer,
+                           !store.showLootRadarSheet,
+                           !store.isEditingLayout {
+                            postInteractContainerBar
+                                .offset(x: topOffsetX)
+                        }
+
                         if let route = store.pinnedLootWaypoint,
                            !store.showLockpickPanel,
                            !store.showExtraDrawer,
@@ -3859,12 +4278,77 @@ struct ScumArkTouchHUDLayer: View {
     }
 
     private func compactWaypointWidth(for screenWidth: CGFloat) -> CGFloat {
-        screenWidth < 760 ? 115 : 175
+        screenWidth < 760 ? 105 : 155
+    }
+
+    private var postInteractContainerBar: some View {
+        HStack(spacing: 6) {
+            Text("📦 Mở Hòm/Xác?")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(.white)
+
+            Button {
+                store.enterInventoryTouchWithoutKey(autoDetected: false)
+            } label: {
+                Text("👆 Chạm Kéo Đồ")
+                    .font(.system(size: 9.5, weight: .heavy))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(Color.green, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                store.closeContainerWhileStayingInFps()
+            } label: {
+                Text("✕ Đóng Hòm")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3.5)
+                    .background(Color.red.opacity(0.78), in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                store.postInteractLootPromptVisible = false
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.72))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3.5)
+        .background(Color.black.opacity(0.74), in: Capsule())
+        .overlay(Capsule().stroke(Color.cyan.opacity(0.75), lineWidth: 0.9))
     }
 
     private func pinnedWaypointBanner(route: ScumLootRouteResult, screenWidth: CGFloat) -> some View {
+        VStack(spacing: 3) {
+            pinnedWaypointTopCapsule(route: route, screenWidth: screenWidth)
+            if store.showHeadingSyncBar {
+                headingCalibrationStrip
+            }
+        }
+    }
+
+    private func pinnedWaypointTopCapsule(route: ScumLootRouteResult, screenWidth: CGFloat) -> some View {
         let kmText = String(format: "%.1f", route.distanceKm)
-        let navSummary = "• \(route.arrowSymbol) \(route.compassLabel) \(route.bearingDegrees)° (~\(kmText)km)"
+        let turn = store.turnGuidance(toward: route.bearingDegrees)
+        let guidanceText = store.headingCalibrated
+            ? "\(turn.text) (~\(kmText)km)"
+            : "• \(route.arrowSymbol) \(route.compassLabel) \(route.bearingDegrees)° (~\(kmText)km)"
+        let guidanceColor: Color = store.headingCalibrated
+            ? (turn.onTrack ? .green : .yellow)
+            : .yellow
+        let strokeColor: Color = (store.headingCalibrated && turn.onTrack) ? .green : Color.cyan.opacity(0.80)
+        let syncTitle = store.headingCalibrated
+            ? "🧭\(Int(store.estimatedHeadingDeg.rounded()))°"
+            : "🧭 Chuẩn hướng"
+
         return HStack(spacing: 5) {
             Button {
                 store.openLootRadar(tab: 0)
@@ -3878,10 +4362,23 @@ struct ScumArkTouchHUDLayer: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                         .frame(maxWidth: compactWaypointWidth(for: screenWidth), alignment: .leading)
-                    Text(navSummary)
+                    Text(guidanceText)
                         .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
-                        .foregroundStyle(.yellow)
+                        .foregroundStyle(guidanceColor)
+                        .lineLimit(1)
                 }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                store.showHeadingSyncBar.toggle()
+            } label: {
+                Text(syncTitle)
+                    .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 2.5)
+                    .background(store.headingCalibrated ? Color.cyan : Color.yellow, in: Capsule())
             }
             .buttonStyle(.plain)
 
@@ -3894,17 +4391,69 @@ struct ScumArkTouchHUDLayer: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
-        .background(Color.black.opacity(0.66), in: Capsule())
-        .overlay(Capsule().stroke(Color.green.opacity(0.75), lineWidth: 0.9))
+        .background(Color.black.opacity(0.72), in: Capsule())
+        .overlay(Capsule().stroke(strokeColor, lineWidth: 1.0))
+    }
+
+    private var headingCalibrationStrip: some View {
+        HStack(spacing: 3.5) {
+            Text("Hướng Map(M):")
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(.cyan)
+
+            headingQuickChip("⬆️B", degrees: 0)
+            headingQuickChip("↗️ĐB", degrees: 45)
+            headingQuickChip("➡️Đ", degrees: 90)
+            headingQuickChip("↘️ĐN", degrees: 135)
+            headingQuickChip("⬇️N", degrees: 180)
+            headingQuickChip("↙️TN", degrees: 225)
+            headingQuickChip("⬅️T", degrees: 270)
+            headingQuickChip("↖️TB", degrees: 315)
+
+            Button {
+                store.pulseInGameAwarenessCompass()
+            } label: {
+                Text("👁 La bàn")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Color.mint, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(Color.black.opacity(0.78), in: Capsule())
+        .overlay(Capsule().stroke(Color.cyan.opacity(0.65), lineWidth: 0.8))
+    }
+
+    private func headingQuickChip(_ label: String, degrees: Double) -> some View {
+        let current = Int(store.estimatedHeadingDeg.rounded()) % 360
+        let active = store.headingCalibrated && abs(current - Int(degrees)) <= 22
+        let fg: Color = active ? .black : .white
+        let bg: Color = active ? .green : Color.white.opacity(0.14)
+
+        return Button {
+            store.syncPlayerHeading(degrees)
+        } label: {
+            Text(label)
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(fg)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2.5)
+                .background(bg, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func topUtilityBar(compact: Bool) -> some View {
         HStack(spacing: compact ? 2.5 : 3.5) {
             switch store.overlayMode {
             case .inventory:
-                hudPill(title: "Đóng Tab", icon: "xmark", tint: .red, emphasized: true) {
+                hudPill(title: "✕ Đóng Túi", icon: "xmark", tint: .red, emphasized: true) {
                     store.closeOverlayWithKey(.tab)
                 }
                 hudPill(title: "Máu", icon: "heart.text.square", tint: .pink, emphasized: true) {
@@ -3913,27 +4462,27 @@ struct ScumArkTouchHUDLayer: View {
                 hudPill(title: compact ? "" : "Soi Nhà", icon: "building.2.fill", tint: .cyan, emphasized: true) {
                     store.openLootRadar(tab: 1)
                 }
-                hudPill(title: "Chỉ về FPS", icon: "scope", tint: .green, emphasized: true) {
+                hudPill(title: compact ? "Đã Đóng" : "🏃 Đã Đóng", icon: "figure.run", tint: .green, emphasized: true) {
                     store.returnToFpsWithoutKey()
                 }
                 hudPill(title: "Esc", icon: "escape", tint: .white) {
                     store.closeOverlayWithKey(.escape)
                 }
             case .health:
-                hudPill(title: "Đóng Máu", icon: "xmark", tint: .red, emphasized: true) {
+                hudPill(title: "✕ Đóng Máu", icon: "xmark", tint: .red, emphasized: true) {
                     store.closeOverlayWithKey(.tab)
                 }
                 hudPill(title: "Túi", icon: "backpack.fill", tint: .orange, emphasized: true) {
                     store.triggerInventoryTab(ignoreDebounce: true)
                 }
-                hudPill(title: "Chỉ về FPS", icon: "scope", tint: .green, emphasized: true) {
+                hudPill(title: compact ? "Đã Đóng" : "🏃 Đã Đóng", icon: "figure.run", tint: .green, emphasized: true) {
                     store.returnToFpsWithoutKey()
                 }
                 hudPill(title: "Esc", icon: "escape", tint: .white) {
                     store.closeOverlayWithKey(.escape)
                 }
             case .map:
-                hudPill(title: "Đóng Map", icon: "xmark", tint: .orange, emphasized: true) {
+                hudPill(title: "✕ Đóng Map", icon: "xmark", tint: .orange, emphasized: true) {
                     store.closeOverlayWithKey(.m)
                 }
                 hudPill(
@@ -3945,7 +4494,7 @@ struct ScumArkTouchHUDLayer: View {
                 ) {
                     store.openLootRadar(tab: 0)
                 }
-                hudPill(title: "Chỉ về FPS", icon: "scope", tint: .green, emphasized: true) {
+                hudPill(title: compact ? "Đã Đóng" : "🏃 Đã Đóng", icon: "figure.run", tint: .green, emphasized: true) {
                     store.returnToFpsWithoutKey()
                 }
                 hudPill(title: "Esc", icon: "escape", tint: .white) {
@@ -4096,291 +4645,220 @@ struct ScumArkTouchHUDLayer: View {
     @ViewBuilder
     private var inventoryLeftDock: some View {
         if store.settings.directFingerLoot {
-            // Ultra-slim 68pt single-column Ghost Dock for Direct 1:1 Finger Drag-and-Drop
-            // Leaves SCUM's VICINITY item column wide open so items can be touched & dragged directly!
-            VStack(alignment: .leading, spacing: 4.5) {
-                Button {
-                    store.toggleDirectFingerLoot()
-                } label: {
-                    Text("👆 Kéo 1:1")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 68, height: 29)
-                        .background(Color.green.opacity(0.42), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.green.opacity(0.85), lineWidth: 0.9))
-                }
-                .buttonStyle(.plain)
+            directFingerLootLeftDock
+        } else {
+            trackpadRelativeLootLeftDock
+        }
+    }
 
-                Button {
+    private var directFingerLootLeftDock: some View {
+        // Ultra-slim 68pt single-column Ghost Dock for Direct 1:1 Finger Drag-and-Drop
+        // Leaves SCUM's VICINITY item column wide open AND puts ✕ Đóng Túi right under left thumb!
+        VStack(alignment: .leading, spacing: 3.5) {
+            dockActionBtn("✕ Đóng Túi", width: 68, height: 27, bg: Color.red.opacity(0.68), stroke: .red) {
+                store.closeOverlayWithKey(.tab)
+            }
+            dockActionBtn("🏃 Đã Đóng", width: 68, height: 25, bg: Color.green.opacity(0.40), stroke: .green) {
+                store.returnToFpsWithoutKey()
+            }
+            dockActionBtn("⚡ Nhặt x2", width: 68, height: 27, bg: Color.black.opacity(0.48), stroke: Color.green.opacity(0.65)) {
+                store.dispatcher.doubleTapMouse(1)
+            }
+            dockActionBtn("🖐 Phải/Tay", width: 68, height: 27, bg: Color.black.opacity(0.48), stroke: Color.cyan.opacity(0.70)) {
+                store.dispatcher.tapMouse(3)
+            }
+            dockActionBtn("↻ Xoay 90°", width: 68, height: 25, bg: Color.black.opacity(0.48), stroke: Color.white.opacity(0.28)) {
+                store.dispatcher.rotateItemInInventory()
+            }
+            dockLockpickButton
+            dockDirectMiniModifierRow
+            dockActionBtn("🖱 Đổi Rê", width: 68, height: 23, bg: Color.blue.opacity(0.34), stroke: Color.cyan.opacity(0.55)) {
+                store.toggleDirectFingerLoot()
+            }
+
+            Text("Chạm+Kéo: Đồ\nGiữ 0.35s: Tay")
+                .font(.system(size: 7.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.76))
+                .multilineTextAlignment(.center)
+                .frame(width: 68)
+                .padding(.vertical, 2)
+                .background(Color.black.opacity(0.36), in: RoundedRectangle(cornerRadius: 6))
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var dockLockpickButton: some View {
+        let running = store.autoLockpickRunning
+        let fg: Color = running ? .black : .white
+        let bg: Color = running ? .yellow : Color.yellow.opacity(0.24)
+        return Button {
+            store.toggleLockpickPanel()
+        } label: {
+            Text(running ? "🔥 ĐANG CẬY" : "🔓 Auto Cậy")
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(fg)
+                .frame(width: 68, height: 27)
+                .background(bg, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.yellow.opacity(0.85), lineWidth: 0.9))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var dockDirectMiniModifierRow: some View {
+        HStack(spacing: 4) {
+            dockActionBtn(
+                "📌",
+                width: 32,
+                height: 24,
+                bg: store.dragLockActive ? Color.orange.opacity(0.72) : Color.black.opacity(0.44),
+                stroke: Color.white.opacity(0.22)
+            ) {
+                store.toggleDragLock()
+            }
+            dockActionBtn(
+                "Ctrl",
+                width: 32,
+                height: 24,
+                bg: store.invCtrlActive ? Color.green.opacity(0.55) : Color.black.opacity(0.44),
+                stroke: Color.white.opacity(0.22)
+            ) {
+                store.toggleInvCtrl()
+            }
+        }
+    }
+
+    private func dockActionBtn(
+        _ title: String,
+        width: CGFloat,
+        height: CGFloat,
+        bg: Color,
+        stroke: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 9.5, weight: .bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .foregroundStyle(.white)
+                .frame(width: width, height: height)
+                .background(bg, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(stroke, lineWidth: 0.85))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var trackpadRelativeLootLeftDock: some View {
+        // Classic Precision Relative Trackpad Dock (with 1-tap return to Direct 1:1 Finger Loot)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                dockActionBtn("✕ Đóng Túi", width: 64, height: 25, bg: Color.red.opacity(0.68), stroke: .red) {
+                    store.closeOverlayWithKey(.tab)
+                }
+                dockActionBtn("🏃 Đã Đóng", width: 60, height: 25, bg: Color.green.opacity(0.40), stroke: .green) {
+                    store.returnToFpsWithoutKey()
+                }
+            }
+
+            dockActionBtn("👆 Đổi Kéo Bằng Tay 1:1", width: 129, height: 25, bg: Color.blue.opacity(0.38), stroke: Color.cyan.opacity(0.70)) {
+                store.toggleDirectFingerLoot()
+            }
+
+            HStack(spacing: 5) {
+                dockActionBtn("⚡ Nhặt x2", width: 64, height: 28, bg: Color.green.opacity(0.36), stroke: Color.green.opacity(0.75)) {
                     store.dispatcher.doubleTapMouse(1)
-                } label: {
-                    Text("⚡ Nhặt x2")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 68, height: 29)
-                        .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.green.opacity(0.60), lineWidth: 0.8))
                 }
-                .buttonStyle(.plain)
-
-                Button {
+                dockActionBtn("🖐 Phải/Tay", width: 60, height: 28, bg: Color.black.opacity(0.48), stroke: Color.cyan.opacity(0.65)) {
                     store.dispatcher.tapMouse(3)
-                } label: {
-                    Text("Phải/Sửa")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 68, height: 29)
-                        .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cyan.opacity(0.65), lineWidth: 0.8))
                 }
-                .buttonStyle(.plain)
+            }
 
-                Button {
-                    store.dispatcher.rotateItemInInventory()
-                } label: {
-                    Text("↻ Xoay 90°")
-                        .font(.system(size: 9.5, weight: .semibold))
+            HStack(spacing: 5) {
+                ZStack {
+                    Text(store.dragDropHolding ? "ĐANG KÉO" : "Giữ Kéo")
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 68, height: 28)
-                        .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.26), lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-
-                // SCUM Auto-Lockpick (1-tap Gold AI Solver right inside Inventory/Chest mode + manual F hold)
-                Button {
-                    store.toggleLockpickPanel()
-                } label: {
-                    Text(store.autoLockpickRunning ? "🔥 ĐANG CẬY" : "🔓 Auto Cậy")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(store.autoLockpickRunning ? .black : .white)
-                        .frame(width: 68, height: 29)
+                        .frame(width: 78, height: 27)
                         .background(
-                            store.autoLockpickRunning ? Color.yellow : Color.yellow.opacity(0.24),
+                            store.dragDropHolding ? Color.orange.opacity(0.72) : Color.black.opacity(0.46),
                             in: RoundedRectangle(cornerRadius: 8)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 8)
-                                .stroke(Color.yellow.opacity(0.85), lineWidth: 0.9)
+                                .stroke(store.dragDropHolding ? Color.orange : Color.orange.opacity(0.55), lineWidth: 0.9)
                         )
-                }
-                .buttonStyle(.plain)
 
-                HStack(spacing: 4) {
-                    Button {
-                        store.toggleDragLock()
-                    } label: {
-                        Text("📌")
-                            .font(.system(size: 11, weight: .bold))
-                            .frame(width: 32, height: 26)
-                            .background(
-                                store.dragLockActive ? Color.orange.opacity(0.72) : Color.black.opacity(0.44),
-                                in: RoundedRectangle(cornerRadius: 7)
-                            )
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.22), lineWidth: 0.8))
+                    ScumHoldTouchOverlay { holding in
+                        store.setDragDropHold(holding)
                     }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        store.toggleInvCtrl()
-                    } label: {
-                        Text("Ctrl")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 32, height: 26)
-                            .background(
-                                store.invCtrlActive ? Color.green.opacity(0.55) : Color.black.opacity(0.44),
-                                in: RoundedRectangle(cornerRadius: 7)
-                            )
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.22), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
+                    .frame(width: 78, height: 27)
                 }
 
-                Button {
-                    store.cycleDirectTouchScale()
-                } label: {
-                    Text(String(format: "Tỉ lệ %.2gx", store.settings.directTouchScale))
-                        .font(.system(size: 8.5, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .frame(width: 68, height: 23)
-                        .background(
-                            abs(store.settings.directTouchScale - 1.0) > 0.05
-                                ? Color.cyan.opacity(0.42)
-                                : Color.black.opacity(0.40),
-                            in: RoundedRectangle(cornerRadius: 6)
-                        )
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
+                dockActionBtn("↻ Xoay", width: 46, height: 27, bg: Color.black.opacity(0.46), stroke: Color.white.opacity(0.24)) {
+                    store.dispatcher.rotateItemInInventory()
                 }
-                .buttonStyle(.plain)
-
-                Text("Chạm+kéo: Đồ\nGiữ 0.4s: Phải")
-                    .font(.system(size: 7.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.74))
-                    .multilineTextAlignment(.center)
-                    .frame(width: 68)
-                    .padding(.vertical, 2)
-                    .background(Color.black.opacity(0.36), in: RoundedRectangle(cornerRadius: 6))
-                    .allowsHitTesting(false)
             }
-        } else {
-            // Classic Precision Relative Trackpad Dock (with 1-tap return to Direct 1:1 Finger Loot)
-            VStack(alignment: .leading, spacing: 4.5) {
-                Button {
-                    store.toggleDirectFingerLoot()
-                } label: {
-                    Text("🖱 Rê • Đổi 👆 Kéo 1:1")
+
+            HStack(spacing: 5) {
+                ZStack {
+                    Text(store.lockpickHoldingF ? "ĐANG MỞ" : "🔓 Giữ F")
                         .font(.system(size: 9.5, weight: .bold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
                         .foregroundStyle(.white)
-                        .frame(width: 129, height: 26)
-                        .background(Color.blue.opacity(0.38), in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cyan.opacity(0.70), lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-
-                HStack(spacing: 5) {
-                    Button {
-                        store.dispatcher.doubleTapMouse(1)
-                    } label: {
-                        Text("⚡ Nhặt x2")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 64, height: 30)
-                            .background(Color.green.opacity(0.36), in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.green.opacity(0.75), lineWidth: 0.9))
+                        .frame(width: 74, height: 26)
+                        .background(
+                            store.lockpickHoldingF ? Color.orange.opacity(0.72) : Color.black.opacity(0.46),
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.yellow.opacity(0.60), lineWidth: 0.8))
+                    ScumHoldTouchOverlay { holding in
+                        store.setLockpickHold(holding)
                     }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        store.dispatcher.tapMouse(3)
-                    } label: {
-                        Text("Phải/Sửa")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 60, height: 30)
-                            .background(Color.black.opacity(0.48), in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.cyan.opacity(0.65), lineWidth: 0.9))
-                    }
-                    .buttonStyle(.plain)
+                    .frame(width: 74, height: 26)
                 }
 
-                HStack(spacing: 5) {
-                    ZStack {
-                        Text(store.dragDropHolding ? "ĐANG KÉO" : "Giữ Kéo")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 78, height: 28)
-                            .background(
-                                store.dragDropHolding ? Color.orange.opacity(0.72) : Color.black.opacity(0.46),
-                                in: RoundedRectangle(cornerRadius: 8)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(store.dragDropHolding ? Color.orange : Color.orange.opacity(0.55), lineWidth: 0.9)
-                            )
-
-                        ScumHoldTouchOverlay { holding in
-                            store.setDragDropHold(holding)
-                        }
-                        .frame(width: 78, height: 28)
-                    }
-
-                    Button {
-                        store.dispatcher.rotateItemInInventory()
-                    } label: {
-                        Text("↻ Xoay")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 46, height: 28)
-                            .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.24), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
+                dockActionBtn(
+                    "📌 Khóa",
+                    width: 50,
+                    height: 26,
+                    bg: store.dragLockActive ? Color.orange.opacity(0.72) : Color.black.opacity(0.46),
+                    stroke: Color.white.opacity(0.22)
+                ) {
+                    store.toggleDragLock()
                 }
+            }
 
-                HStack(spacing: 5) {
-                    ZStack {
-                        Text(store.lockpickHoldingF ? "ĐANG MỞ" : "🔓 Giữ F")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 74, height: 28)
-                            .background(
-                                store.lockpickHoldingF ? Color.orange.opacity(0.72) : Color.black.opacity(0.46),
-                                in: RoundedRectangle(cornerRadius: 8)
-                            )
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.yellow.opacity(0.60), lineWidth: 0.8))
-                        ScumHoldTouchOverlay { holding in
-                            store.setLockpickHold(holding)
-                        }
-                        .frame(width: 74, height: 28)
-                    }
-
-                    Button {
-                        store.toggleDragLock()
-                    } label: {
-                        Text("📌 Khóa")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 50, height: 28)
-                            .background(
-                                store.dragLockActive ? Color.orange.opacity(0.72) : Color.black.opacity(0.46),
-                                in: RoundedRectangle(cornerRadius: 8)
-                            )
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.22), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
+            HStack(spacing: 4) {
+                dockActionBtn("−", width: 28, height: 24, bg: Color.black.opacity(0.46), stroke: Color.white.opacity(0.22)) {
+                    store.adjustMouseSensitivity(delta: -0.35)
                 }
-
-                HStack(spacing: 4) {
-                    Button { store.adjustMouseSensitivity(delta: -0.35) } label: {
-                        Text("−")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 28, height: 25)
-                            .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.22), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
-
-                    Text(String(format: "Chuột %.1fx", store.settings.mouseSensitivity))
-                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.92))
-                        .frame(width: 65, height: 25)
-                        .background(Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 7))
-
-                    Button { store.adjustMouseSensitivity(delta: 0.35) } label: {
-                        Text("+")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 28, height: 25)
-                            .background(Color.black.opacity(0.46), in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.green.opacity(0.45), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
+                Text(String(format: "Chuột %.1fx", store.settings.mouseSensitivity))
+                    .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.92))
+                    .frame(width: 65, height: 24)
+                    .background(Color.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 7))
+                dockActionBtn("+", width: 28, height: 24, bg: Color.black.opacity(0.46), stroke: Color.green.opacity(0.45)) {
+                    store.adjustMouseSensitivity(delta: 0.35)
                 }
+            }
 
-                HStack(spacing: 5) {
-                    Button { store.toggleInvShift() } label: {
-                        Text("Shift")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 62, height: 23)
-                            .background(store.invShiftActive ? Color.green.opacity(0.55) : Color.black.opacity(0.40), in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button { store.toggleInvCtrl() } label: {
-                        Text("Ctrl (Soi)")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 62, height: 23)
-                            .background(store.invCtrlActive ? Color.green.opacity(0.55) : Color.black.opacity(0.40), in: RoundedRectangle(cornerRadius: 7))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
-                    }
-                    .buttonStyle(.plain)
+            HStack(spacing: 5) {
+                dockActionBtn(
+                    "Shift",
+                    width: 62,
+                    height: 22,
+                    bg: store.invShiftActive ? Color.green.opacity(0.55) : Color.black.opacity(0.40),
+                    stroke: Color.white.opacity(0.20)
+                ) {
+                    store.toggleInvShift()
+                }
+                dockActionBtn(
+                    "Ctrl (Soi)",
+                    width: 62,
+                    height: 22,
+                    bg: store.invCtrlActive ? Color.green.opacity(0.55) : Color.black.opacity(0.40),
+                    stroke: Color.white.opacity(0.20)
+                ) {
+                    store.toggleInvCtrl()
                 }
             }
         }
@@ -4724,14 +5202,53 @@ private struct ScumLootRadarOverlay: View {
         let primarySector = routes.first?.poi.sector
         let secondarySectors = Set(routes.dropFirst().map(\.poi.sector))
 
-        return VStack(spacing: 7) {
+        return VStack(spacing: 6) {
             needCategorySelectorStrip
+            radarHeadingSyncStrip
 
             HStack(alignment: .top, spacing: 10) {
                 sectorGridPanel(primarySector: primarySector, secondarySectors: secondarySectors)
                 rankedRoutesScrollList(routes: routes)
             }
         }
+    }
+
+    private var radarHeadingSyncStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                Text("🧭 Mũi tên bạn trên Map(M):")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.cyan)
+
+                radarHeadingChip("⬆️B", degrees: 0)
+                radarHeadingChip("↗️ĐB", degrees: 45)
+                radarHeadingChip("➡️Đ", degrees: 90)
+                radarHeadingChip("↘️ĐN", degrees: 135)
+                radarHeadingChip("⬇️N", degrees: 180)
+                radarHeadingChip("↙️TN", degrees: 225)
+                radarHeadingChip("⬅️T", degrees: 270)
+                radarHeadingChip("↖️TB", degrees: 315)
+            }
+        }
+    }
+
+    private func radarHeadingChip(_ label: String, degrees: Double) -> some View {
+        let current = Int(store.estimatedHeadingDeg.rounded()) % 360
+        let active = store.headingCalibrated && abs(current - Int(degrees)) <= 22
+        let fg: Color = active ? .black : .white
+        let bg: Color = active ? .green : Color.white.opacity(0.12)
+
+        return Button {
+            store.syncPlayerHeading(degrees)
+        } label: {
+            Text(label)
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(fg)
+                .padding(.horizontal, 6.5)
+                .padding(.vertical, 3.5)
+                .background(bg, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var needCategorySelectorStrip: some View {
@@ -4784,11 +5301,16 @@ private struct ScumLootRadarOverlay: View {
                 }
             }
 
-            ForEach(ScumLootIntelligenceDB.rowLabels, id: \.self) { row in
-                sectorGridRow(row: row, primarySector: primarySector, secondarySectors: secondarySectors)
+            VStack(spacing: 3) {
+                ForEach(ScumLootIntelligenceDB.rowLabels, id: \.self) { row in
+                    sectorGridRow(row: row, primarySector: primarySector, secondarySectors: secondarySectors)
+                }
+            }
+            .overlay {
+                sectorRouteVectorOverlay(primarySector: primarySector)
             }
 
-            Text("Chạm ô hiện tại của bạn trên Map\n📍 Bạn • 🎯 Chỗ gần nhất")
+            Text("Chạm ô hiện tại của bạn trên Map\n📍 Bạn ──➤ 🎯 Đích gần nhất")
                 .font(.system(size: 8, weight: .medium))
                 .foregroundStyle(.white.opacity(0.68))
                 .multilineTextAlignment(.center)
@@ -4797,6 +5319,53 @@ private struct ScumLootRadarOverlay: View {
         .frame(width: 172)
         .padding(6)
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func sectorGridCellCenter(for sectorCode: String) -> CGPoint? {
+        guard sectorCode.count == 2 else { return nil }
+        let rowStr = String(sectorCode.prefix(1)).uppercased()
+        let colStr = String(sectorCode.suffix(1))
+        guard let rowIdx = ScumLootIntelligenceDB.rowLabels.firstIndex(of: rowStr),
+              let colIdx = ScumLootIntelligenceDB.colLabels.firstIndex(of: colStr) else {
+            return nil
+        }
+        let cx = 29.0 + CGFloat(colIdx) * 31.5
+        let cy = 12.5 + CGFloat(rowIdx) * 28.0
+        return CGPoint(x: cx, y: cy)
+    }
+
+    @ViewBuilder
+    private func sectorRouteVectorOverlay(primarySector: String?) -> some View {
+        if let target = primarySector,
+           target != store.settings.currentMapSector,
+           let start = sectorGridCellCenter(for: store.settings.currentMapSector),
+           let end = sectorGridCellCenter(for: target) {
+            Canvas { context, _ in
+                let dx = end.x - start.x
+                let dy = end.y - start.y
+                let len = hypot(dx, dy)
+                guard len > 8 else { return }
+                let ux = dx / len
+                let uy = dy / len
+                let tip = CGPoint(x: end.x - ux * 6, y: end.y - uy * 6)
+                let tail = CGPoint(x: start.x + ux * 6, y: start.y + uy * 6)
+
+                var line = Path()
+                line.move(to: tail)
+                line.addLine(to: tip)
+                context.stroke(line, with: .color(.yellow.opacity(0.95)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+
+                let headLen: CGFloat = 7.5
+                let wing: CGFloat = 4.5
+                var head = Path()
+                head.move(to: tip)
+                head.addLine(to: CGPoint(x: tip.x - ux * headLen - uy * wing, y: tip.y - uy * headLen + ux * wing))
+                head.addLine(to: CGPoint(x: tip.x - ux * headLen + uy * wing, y: tip.y - uy * headLen - ux * wing))
+                head.closeSubpath()
+                context.fill(head, with: .color(.yellow))
+            }
+            .allowsHitTesting(false)
+        }
     }
 
     private func sectorGridRow(row: String, primarySector: String?, secondarySectors: Set<String>) -> some View {
@@ -4849,7 +5418,7 @@ private struct ScumLootRadarOverlay: View {
                     }
                 }
             }
-            .frame(width: 29, height: 27)
+            .frame(width: 29, height: 25)
         }
         .buttonStyle(.plain)
     }
@@ -4962,6 +5531,10 @@ private struct ScumLootRadarOverlay: View {
         let km = String(format: "%.1f", route.distanceKm)
         if route.distanceKm < 0.45 {
             return "📍 NGAY TRONG Ô \(route.poi.sector) CỦA BẠN (cách ~\(km) km)"
+        }
+        if store.headingCalibrated {
+            let turn = store.turnGuidance(toward: route.bearingDegrees)
+            return "\(turn.text) • \(route.arrowSymbol) \(route.compassLabel) \(route.bearingDegrees)° • Cách ~\(km) km"
         }
         return "\(route.arrowSymbol) Chạy hướng \(route.compassLabel) (La bàn \(route.bearingDegrees)°) • Cách ~\(km) km"
     }
@@ -5348,8 +5921,10 @@ private struct ScumHudSettingsOverlay: View {
                             .buttonStyle(.plain)
                         }
 
+                        Toggle("📱 Full màn hình chừa Tai Thỏ (Chuẩn iPhone 12 Pro)", isOn: $store.settings.notchSafeFullScreen)
+
                         if let onToggleStretchToFill {
-                            Toggle("Phóng đầy màn hình iPhone (bỏ 2 viền đen)", isOn: Binding(
+                            Toggle("Phóng đầy khung hình video (bỏ viền đen trên/dưới)", isOn: Binding(
                                 get: { stretchToFill },
                                 set: { onToggleStretchToFill($0) }
                             ))
@@ -5378,7 +5953,7 @@ private struct ScumHudSettingsOverlay: View {
                             sliderRow("Độ nhạy Gyroscope", value: $store.settings.gyroSensitivity, range: 0.3...2.5, format: "%.2fx")
                         }
 
-                        Toggle("Tự chạy nhanh (Shift) khi đẩy hết cần", isOn: $store.settings.joystickAutoSprint)
+                        Toggle("⚡ Đẩy cần tự cuộn chạy nhanh tối đa (Chuẩn SCUM)", isOn: $store.settings.joystickAutoSprint)
                         Toggle("Joystick nổi kiểu ARK (chạm đâu chạy đó bên trái)", isOn: $store.settings.floatingLeftStick)
                         Toggle("Chạm nhanh nửa phải để đánh / bắn (kiểu ARK)", isOn: $store.settings.rightTapAttack)
                         Toggle("Ngắm (ADS) dạng bật/tắt 1 chạm (thay vì giữ)", isOn: $store.settings.adsToggleMode)
