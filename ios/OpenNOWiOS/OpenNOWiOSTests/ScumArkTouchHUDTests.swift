@@ -1270,7 +1270,10 @@ final class ScumArkTouchHUDTests: XCTestCase {
 
         // Pin Scrapyard B0 from B3 -> switch preferredLootNeed to Medical -> move player to B1 -> pin MUST still recompute!
         store.selectCurrentSector("B3")
-        let scrapRouteFromB3 = try XCTUnwrap(ScumLootIntelligenceDB.nearestPOIs(fromSector: "B3", category: .lockpickTools).first(where: { $0.poi.id == "scrapyard_b0" }))
+        let scrapRouteFromB3 = try XCTUnwrap(
+            ScumLootIntelligenceDB.nearestPOIs(fromSector: "B3", category: .lockpickTools, limit: 20)
+                .first(where: { $0.poi.id == "scrapyard_b0" })
+        )
         store.pinLootRoute(scrapRouteFromB3)
         XCTAssertFalse(store.showLootRadarSheet, "Pinning a route must close the radar modal and return to gameplay")
         let initialDist = try XCTUnwrap(store.pinnedLootWaypoint?.distanceKm)
