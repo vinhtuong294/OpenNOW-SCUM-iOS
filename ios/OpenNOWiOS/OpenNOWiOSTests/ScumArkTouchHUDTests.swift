@@ -1723,8 +1723,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
 
     func testRealScumHeaderWatcherAndFastTouchSafety() async throws {
         let store = ScumArkHudStore()
-        let sink = MockInputSink()
-        let bridge = NativeStreamInputBridge(sink: sink)
+        let (bridge, sink) = makeBridgeAndSink()
         store.configureForSession(gameTitle: "SCUM", inputBridge: bridge, touchProvisioned: true)
         let canvas = ScumArkTouchCanvasView(store: store)
         canvas.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
@@ -1804,7 +1803,8 @@ final class ScumArkTouchHUDTests: XCTestCase {
         XCTAssertFalse(canvas.isStickActive, "Mode transition must reset stickActive cleanly")
         XCTAssertTrue(store.dispatcher.activeHeldKeyNames.isEmpty, "Zero stuck keys after sprint->Tab race: \(store.dispatcher.activeHeldKeyNames)")
         XCTAssertTrue(store.dispatcher.activeHeldMouseButtons.isEmpty, "Zero stuck mouse buttons after fire->Tab race")
-        let tabDownCount = sink.packets.compactMap { decodeKeyEvent($0.data) }.filter { $0.vk == 0x09 && $0.type == 3 }.count
+        let decodedKeyEvents = sink.packets.compactMap { decodeKeyEvent($0.data) }
+        let tabDownCount = decodedKeyEvents.filter { $0.vk == 0x09 && $0.type == 3 }.count
         XCTAssertEqual(tabDownCount, 1, "Tab down must be delivered cleanly during sprint->Tab race")
         try assertAllPacketsValidForNativeNVST(sink.packets)
     }
