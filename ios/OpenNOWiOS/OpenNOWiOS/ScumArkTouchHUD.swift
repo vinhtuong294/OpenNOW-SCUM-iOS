@@ -5349,7 +5349,10 @@ struct ScumArkTouchHUDLayer: View {
                         if let toast = store.toastText,
                            !store.isInventoryMouseMode,
                            !store.showExtraDrawer,
-                           !store.showLockpickPanel {
+                           !store.showLockpickPanel,
+                           !store.showChatSheet,
+                           !store.showSettingsSheet,
+                           !store.showLootRadarSheet {
                             Text(toast)
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.95))
@@ -6914,19 +6917,24 @@ private struct ScumQuickChatOverlay: View {
                 .onTapGesture { store.showChatSheet = false }
 
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Picker("Chế độ gõ", selection: $directInputMode) {
-                        Text("💬 Chat (Việt→Anh)").tag(false)
-                        Text("⌨️ Gõ trực tiếp").tag(true)
+                HStack(spacing: 8) {
+                    HStack(spacing: 4) {
+                        chatModePill(title: "💬 Chat (Việt→Anh)", selected: !directInputMode) {
+                            directInputMode = false
+                        }
+                        chatModePill(title: "⌨️ Gõ trực tiếp", selected: directInputMode) {
+                            directInputMode = true
+                        }
                     }
-                    .pickerStyle(.segmented)
+                    .padding(3)
+                    .background(Color.white.opacity(0.08), in: Capsule())
 
                     Button {
                         store.showChatSheet = false
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.title3)
-                            .foregroundStyle(.white.opacity(0.7))
+                            .foregroundStyle(.white.opacity(0.75))
                     }
                     .buttonStyle(.plain)
                 }
@@ -6935,7 +6943,7 @@ private struct ScumQuickChatOverlay: View {
                     HStack {
                         Toggle("Tự dịch tiếng Việt → tiếng Anh", isOn: $autoTranslate)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.9))
+                            .foregroundStyle(.white.opacity(0.92))
                             .tint(.green)
                     }
 
@@ -6967,12 +6975,25 @@ private struct ScumQuickChatOverlay: View {
 
                 HStack(spacing: 8) {
                     TextField(
-                        directInputMode
-                            ? "Gõ tên server / tài khoản / mật khẩu..."
-                            : "Nhập tiếng Việt để gửi vào chat game...",
-                        text: $draft
+                        "",
+                        text: $draft,
+                        prompt: Text(
+                            directInputMode
+                                ? "Gõ tên server / tài khoản / mật khẩu..."
+                                : "Nhập tiếng Việt để gửi vào chat game..."
+                        )
+                        .foregroundColor(.white.opacity(0.48))
                     )
-                    .textFieldStyle(.roundedBorder)
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                    .tint(.green)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.white.opacity(0.22), lineWidth: 0.9)
+                    )
                     .submitLabel(.send)
                     .onSubmit { sendDraft() }
 
@@ -6980,7 +7001,7 @@ private struct ScumQuickChatOverlay: View {
                         sendDraft()
                     } label: {
                         if sending {
-                            ProgressView().tint(.white)
+                            ProgressView().tint(.black)
                         } else {
                             Text(directInputMode ? "Điền" : "Gửi")
                                 .font(.subheadline.weight(.bold))
@@ -6989,8 +7010,8 @@ private struct ScumQuickChatOverlay: View {
                     .disabled(sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
-                    .background(Color.green, in: RoundedRectangle(cornerRadius: 10))
-                    .foregroundStyle(.white)
+                    .background(Color.green, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .foregroundStyle(.black)
                 }
             }
             .padding(14)
@@ -6999,10 +7020,23 @@ private struct ScumQuickChatOverlay: View {
                 Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.95),
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.green.opacity(0.38), lineWidth: 1))
             .padding(.horizontal, 16)
         }
+        .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
+    }
+
+    private func chatModePill(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(selected ? .black : .white.opacity(0.88))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(selected ? Color.green : Color.clear, in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private func directKeyBtn(_ title: String, action: @escaping () -> Void) -> some View {
@@ -7146,6 +7180,7 @@ private struct ScumHudSettingsOverlay: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
+        .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
         .onChangeCompat(of: store.settings) { _ in
             store.saveSettings()
@@ -7198,14 +7233,26 @@ private struct ScumHudSettingsOverlay: View {
             }
 
             settingsCard {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Cảm biến nghiêng điện thoại để ngắm (Gyroscope)")
-                    Picker("Gyroscope", selection: $store.settings.gyroMode) {
+                    HStack(spacing: 4) {
                         ForEach(ScumGyroMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
+                            let selected = store.settings.gyroMode == mode
+                            Button {
+                                store.settings.gyroMode = mode
+                            } label: {
+                                Text(mode.label)
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(selected ? .black : .white.opacity(0.88))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(selected ? Color.green : Color.clear, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .padding(3)
+                    .background(Color.white.opacity(0.08), in: Capsule())
                 }
                 if store.settings.gyroMode != .off {
                     sliderRow("Độ nhạy Gyroscope", value: $store.settings.gyroSensitivity, range: 0.3...2.5, format: "%.2fx")
@@ -7347,14 +7394,26 @@ private struct ScumHudSettingsOverlay: View {
             }
 
             settingsCard {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Chế độ Cậy Khóa Vàng (Lockpick)")
-                    Picker("Cậy Khóa", selection: $store.settings.autoLockpickMode) {
+                    HStack(spacing: 4) {
                         ForEach(ScumAutoLockpickMode.allCases) { mode in
-                            Text(mode == .aiGoldSolver ? "🤖 AI Khóa Vàng" : "⚡ Nhấp F + 0.2x").tag(mode)
+                            let selected = store.settings.autoLockpickMode == mode
+                            Button {
+                                store.settings.autoLockpickMode = mode
+                            } label: {
+                                Text(mode == .aiGoldSolver ? "🤖 AI Khóa Vàng" : "⚡ Nhấp F + 0.2x")
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(selected ? .black : .white.opacity(0.88))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 6)
+                                    .background(selected ? Color.green : Color.clear, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .padding(3)
+                    .background(Color.white.opacity(0.08), in: Capsule())
                 }
 
                 sliderRow(
