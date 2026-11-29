@@ -1192,6 +1192,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
         try await renderScenario(filename: "02-fps-landscape-right.png", size: iPhone12Pro, safeInsets: rightNotch) { _ in }
         try await renderScenario(filename: "03-extra-drawer.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
             s.showExtraDrawer = true
+            s.toastText = "Toast không được đè dưới menu"
         }
         try await renderScenario(filename: "04-inventory-trackpad.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
             s.overlayMode = .inventory
@@ -1200,6 +1201,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
             s.showChatSheet = true
         }
         try await renderScenario(filename: "06-settings-gyro.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.settingsTab = 0
             s.settings.gyroMode = .adsOnly
             s.showSettingsSheet = true
         }
@@ -1254,6 +1256,31 @@ final class ScumArkTouchHUDTests: XCTestCase {
             }
             s.syncPlayerHeading(45)
             s.showHeadingSyncBar = true
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "16-settings-controls-tab.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.settingsTab = 1
+            s.showSettingsSheet = true
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "17-settings-inventory-tab.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.settingsTab = 2
+            s.showSettingsSheet = true
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "18-settings-layout-tab.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.settingsTab = 3
+            s.showSettingsSheet = true
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "19-settings-lockpick-net-tab.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.settingsTab = 4
+            s.showSettingsSheet = true
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "20-layout-edit-clean.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.settings.cleanMinimalHud = true
+            s.isEditingLayout = true
             s.toastText = nil
         }
     }
@@ -1935,6 +1962,101 @@ final class ScumArkTouchHUDTests: XCTestCase {
         store.inventoryWatcher.ingestPixelBuffer(fpsFrame, now: baseT + 1.55) // Absent #3 -> auto-exit!
         try await Task.sleep(nanoseconds: 80_000_000)
         XCTAssertEqual(store.overlayMode, .fps, "HUD must automatically return to .fps when SCUM Inventory UI closes externally!")
+
+        try assertAllPacketsValidForNativeNVST(sink.packets)
+    }
+
+    func testArkSettingsPresetsCustomTuningAndCleanLayoutEdit() async throws {
+        // 1. Backwards-compatible decoding of legacy empty JSON + full Codable round-trip of all new ARK settings
+        let legacyDecoded = try JSONDecoder().decode(ScumArkSettings.self, from: Data("{}".utf8))
+        XCTAssertEqual(legacyDecoded.verticalLookRatio, 0.56, accuracy: 0.001)
+        XCTAssertEqual(legacyDecoded.arkInertiaStrength, 1.0, accuracy: 0.001)
+        XCTAssertEqual(legacyDecoded.leftStickZoneWidth, 0.38, accuracy: 0.001)
+        XCTAssertEqual(legacyDecoded.holdActionDelaySec, 0.30, accuracy: 0.001)
+        XCTAssertEqual(legacyDecoded.directHoldDeadzonePt, 9.5, accuracy: 0.001)
+        XCTAssertEqual(legacyDecoded.directRightClickHoldSec, 0.48, accuracy: 0.001)
+        XCTAssertTrue(legacyDecoded.autoExitInventoryVision)
+
+        var custom = ScumArkSettings()
+        custom.verticalLookRatio = 0.34
+        custom.arkInertiaStrength = 1.35
+        custom.leftStickZoneWidth = 0.44
+        custom.holdActionDelaySec = 0.24
+        custom.directHoldDeadzonePt = 13.0
+        custom.directRightClickHoldSec = 0.62
+        custom.autoExitInventoryVision = false
+        let encoded = try JSONEncoder().encode(custom)
+        let roundTrip = try JSONDecoder().decode(ScumArkSettings.self, from: encoded)
+        XCTAssertEqual(roundTrip, custom, "All custom ARK HUD settings must survive JSON persistence identically")
+
+        // 2. One-tap ARK Control Presets & Reset-All behavior (preserving user's Map sector!)
+        let store = ScumArkHudStore()
+        let (bridge, sink) = makeBridgeAndSink()
+        store.configureForSession(gameTitle: "SCUM", inputBridge: bridge, touchProvisioned: true)
+        store.settings = ScumArkSettings()
+        store.settings.currentMapSector = "C3"
+
+        store.applyControlPreset(.fastPvP)
+        XCTAssertEqual(store.settings.fpsSensitivity, 2.35, accuracy: 0.001)
+        XCTAssertEqual(store.settings.verticalLookRatio, 0.50, accuracy: 0.001)
+        XCTAssertTrue(store.settings.arkCameraInertia)
+
+        store.applyControlPreset(.precisionAim)
+        XCTAssertEqual(store.settings.fpsSensitivity, 1.15, accuracy: 0.001)
+        XCTAssertFalse(store.settings.arkCameraInertia)
+
+        store.applyControlPreset(.arkBalanced)
+        XCTAssertEqual(store.settings.fpsSensitivity, 1.65, accuracy: 0.001)
+        XCTAssertEqual(store.settings.verticalLookRatio, 0.56, accuracy: 0.001)
+        XCTAssertTrue(store.settings.arkCameraInertia)
+
+        store.resetAllSettingsToDefaults()
+        XCTAssertEqual(store.settings.currentMapSector, "C3", "Resetting HUD defaults must preserve user's selected SCUM sector")
+        XCTAssertEqual(store.settings.fpsSensitivity, 1.65, accuracy: 0.001)
+
+        // 3. Custom verticalLookRatio slider genuinely governs Y/X camera turn ratio
+        let canvas = ScumArkTouchCanvasView(store: store)
+        canvas.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        canvas.testOverrideSafeAreaInsets = UIEdgeInsets(top: 0, left: 47, bottom: 21, right: 47)
+        canvas.layoutIfNeeded()
+
+        store.settings.verticalLookRatio = 0.30
+        sink.reset()
+        canvas.simulateArkCameraSwipe(dxPts: 100, dyPts: 100, steps: 6, withInertia: false)
+        try await Task.sleep(nanoseconds: 180_000_000)
+        let lowYEvents = sink.packets.compactMap { decodeMouseMoveEvent($0.data) }
+        let lowDy = abs(lowYEvents.reduce(0) { $0 + Int($1.dy) })
+
+        store.settings.verticalLookRatio = 0.85
+        sink.reset()
+        canvas.simulateArkCameraSwipe(dxPts: 100, dyPts: 100, steps: 6, withInertia: false)
+        try await Task.sleep(nanoseconds: 180_000_000)
+        let highYEvents = sink.packets.compactMap { decodeMouseMoveEvent($0.data) }
+        let highDy = abs(highYEvents.reduce(0) { $0 + Int($1.dy) })
+        XCTAssertGreaterThan(Double(highDy), Double(lowDy) * 2.2, "verticalLookRatio slider (0.30 vs 0.85) must proportionally scale vertical pitch")
+
+        // 4. Clean Minimal Layout Edit Mode must keep ONLY the 6 active edge-tucked pads (zero hidden-button explosion!)
+        store.settings.cleanMinimalHud = true
+        store.settings.showSecondaryLeftButtons = false
+        store.isEditingLayout = true
+        canvas.syncFromStore()
+        XCTAssertEqual(canvas.renderedButtonFrames.count, 6, "Clean Minimal Layout Edit Mode must show only the 6 active pads")
+        store.isEditingLayout = false
+        canvas.syncFromStore()
+
+        // 5. Disabling autoExitInventoryVision prevents automatic .inventory -> .fps exit
+        store.settings.autoExitInventoryVision = false
+        store.enterInventoryTouchWithoutKey(autoDetected: false)
+        XCTAssertEqual(store.overlayMode, .inventory)
+        var pb: CVPixelBuffer?
+        XCTAssertEqual(CVPixelBufferCreate(kCFAllocatorDefault, 320, 180, kCVPixelFormatType_32BGRA, nil, &pb), kCVReturnSuccess)
+        let blankFps = try XCTUnwrap(pb)
+        let now = ProcessInfo.processInfo.systemUptime
+        store.inventoryWatcher.ingestPixelBuffer(blankFps, now: now + 0.4)
+        store.inventoryWatcher.ingestPixelBuffer(blankFps, now: now + 0.8)
+        store.inventoryWatcher.ingestPixelBuffer(blankFps, now: now + 1.2)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(store.overlayMode, .inventory, "With autoExitInventoryVision=false, HUD must stay in .inventory")
 
         try assertAllPacketsValidForNativeNVST(sink.packets)
     }

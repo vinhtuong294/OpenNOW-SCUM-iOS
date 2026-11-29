@@ -1504,8 +1504,39 @@ enum ScumLootIntelligenceDB {
     ]
 }
 
+enum ScumArkControlPreset: String, CaseIterable, Identifiable {
+    case arkBalanced
+    case fastPvP
+    case precisionAim
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .arkBalanced: return "🦖 ARK Chuẩn"
+        case .fastPvP: return "⚡ PvP Nhanh"
+        case .precisionAim: return "🎯 Ngắm Chuẩn"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .arkBalanced: return "1.65x • Trượt mượt"
+        case .fastPvP: return "2.35x • Xoay cực lẹ"
+        case .precisionAim: return "1.15x • Khóa tâm"
+        }
+    }
+}
+
 struct ScumArkSettings: Codable, Equatable {
     var fpsSensitivity: Double = 1.65
+    var verticalLookRatio: Double = 0.56
+    var arkInertiaStrength: Double = 1.0
+    var leftStickZoneWidth: Double = 0.38
+    var holdActionDelaySec: Double = 0.30
+    var directHoldDeadzonePt: Double = 9.5
+    var directRightClickHoldSec: Double = 0.48
+    var autoExitInventoryVision: Bool = true
     var mouseSensitivity: Double = 1.90
     var notchSafeFullScreen: Bool = true
     var cleanMinimalHud: Bool = true
@@ -1537,6 +1568,13 @@ struct ScumArkSettings: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         fpsSensitivity = try c.decodeIfPresent(Double.self, forKey: .fpsSensitivity) ?? 1.65
+        verticalLookRatio = try c.decodeIfPresent(Double.self, forKey: .verticalLookRatio) ?? 0.56
+        arkInertiaStrength = try c.decodeIfPresent(Double.self, forKey: .arkInertiaStrength) ?? 1.0
+        leftStickZoneWidth = try c.decodeIfPresent(Double.self, forKey: .leftStickZoneWidth) ?? 0.38
+        holdActionDelaySec = try c.decodeIfPresent(Double.self, forKey: .holdActionDelaySec) ?? 0.30
+        directHoldDeadzonePt = try c.decodeIfPresent(Double.self, forKey: .directHoldDeadzonePt) ?? 9.5
+        directRightClickHoldSec = try c.decodeIfPresent(Double.self, forKey: .directRightClickHoldSec) ?? 0.48
+        autoExitInventoryVision = try c.decodeIfPresent(Bool.self, forKey: .autoExitInventoryVision) ?? true
         mouseSensitivity = try c.decodeIfPresent(Double.self, forKey: .mouseSensitivity) ?? 1.90
         notchSafeFullScreen = try c.decodeIfPresent(Bool.self, forKey: .notchSafeFullScreen) ?? true
         cleanMinimalHud = try c.decodeIfPresent(Bool.self, forKey: .cleanMinimalHud) ?? true
@@ -1602,6 +1640,7 @@ final class ScumArkHudStore: ObservableObject {
     @Published var showExtraDrawer: Bool = false
     @Published var showChatSheet: Bool = false
     @Published var showSettingsSheet: Bool = false
+    @Published var settingsTab: Int = 0 // 0=Camera, 1=Controls, 2=Inventory, 3=Layout, 4=Lockpick & Net
     @Published var settings: ScumArkSettings = ScumArkSettings()
 
     @Published var autoRunActive: Bool = false
@@ -1674,7 +1713,7 @@ final class ScumArkHudStore: ObservableObject {
         }
         inventoryWatcher.onInventoryExited = { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self, self.isEnabled,
+                guard let self, self.isEnabled, self.settings.autoExitInventoryVision,
                       (self.overlayMode == .inventory || self.overlayMode == .health),
                       !self.showLockpickPanel, !self.showLootRadarSheet,
                       !self.showSettingsSheet, !self.showChatSheet else { return }
@@ -1840,7 +1879,9 @@ final class ScumArkHudStore: ObservableObject {
         dismissFloatingModalsForModeSwitch()
         settings.directFingerLoot = true
         overlayMode = .inventory
-        inventoryWatcher.watchForInventoryExit()
+        if settings.autoExitInventoryVision {
+            inventoryWatcher.watchForInventoryExit()
+        }
         releaseMovementAndCombatStates()
         refreshGyroState()
         showToast(autoDetected ? "👆 Đã tự bật Chạm Kéo Đồ 1:1" : "👆 Chạm & Kéo đồ trực tiếp 1:1")
@@ -1971,6 +2012,9 @@ final class ScumArkHudStore: ObservableObject {
             // Already inside SCUM character UI -> switch back to Inventory with Tab (or Shift+Q off then Tab)
             dispatcher.tapKey(.tab)
             overlayMode = .inventory
+            if settings.autoExitInventoryVision {
+                inventoryWatcher.watchForInventoryExit()
+            }
             refreshGyroState()
             showToast("Túi đồ (Tab)")
             return
@@ -1978,7 +2022,9 @@ final class ScumArkHudStore: ObservableObject {
         dispatcher.tapKey(.tab)
         if settings.autoMouseOnTab {
             overlayMode = .inventory
-            inventoryWatcher.watchForInventoryExit()
+            if settings.autoExitInventoryVision {
+                inventoryWatcher.watchForInventoryExit()
+            }
             releaseMovementAndCombatStates()
             refreshGyroState()
             showToast("👆 Túi đồ — Chạm tay 1:1")
@@ -1999,7 +2045,9 @@ final class ScumArkHudStore: ObservableObject {
         dispatcher.tapCombo(modifier: .shift, key: .q)
         if settings.autoMouseOnTab {
             overlayMode = .health
-            inventoryWatcher.watchForInventoryExit()
+            if settings.autoExitInventoryVision {
+                inventoryWatcher.watchForInventoryExit()
+            }
             releaseMovementAndCombatStates()
             refreshGyroState()
             showToast("Máu & Vết thương (Shift+Q)")
@@ -2596,6 +2644,55 @@ final class ScumArkHudStore: ObservableObject {
         settings.customPositions.removeAll()
         saveSettings()
         showToast("Đã đặt lại vị trí nút mặc định")
+    }
+
+    func applyControlPreset(_ preset: ScumArkControlPreset) {
+        switch preset {
+        case .arkBalanced:
+            settings.fpsSensitivity = 1.65
+            settings.verticalLookRatio = 0.56
+            settings.arkCameraInertia = true
+            settings.arkInertiaStrength = 1.0
+            settings.leftStickZoneWidth = 0.38
+            settings.rightTapAttack = false
+            settings.cleanMinimalHud = true
+            settings.floatingLeftStick = true
+            settings.joystickAutoSprint = true
+        case .fastPvP:
+            settings.fpsSensitivity = 2.35
+            settings.verticalLookRatio = 0.50
+            settings.arkCameraInertia = true
+            settings.arkInertiaStrength = 0.70
+            settings.leftStickZoneWidth = 0.34
+            settings.rightTapAttack = false
+            settings.cleanMinimalHud = true
+            settings.floatingLeftStick = true
+            settings.joystickAutoSprint = true
+        case .precisionAim:
+            settings.fpsSensitivity = 1.15
+            settings.verticalLookRatio = 0.62
+            settings.arkCameraInertia = false
+            settings.arkInertiaStrength = 0.50
+            settings.leftStickZoneWidth = 0.40
+            settings.rightTapAttack = false
+            settings.cleanMinimalHud = true
+            settings.floatingLeftStick = true
+            settings.joystickAutoSprint = true
+        }
+        saveSettings()
+        refreshGyroState()
+        showToast("Đã áp dụng cấu hình \(preset.title)")
+    }
+
+    func resetAllSettingsToDefaults() {
+        let keptSector = settings.currentMapSector
+        let keptNeed = settings.preferredLootNeed
+        settings = ScumArkSettings()
+        settings.currentMapSector = keptSector
+        settings.preferredLootNeed = keptNeed
+        saveSettings()
+        refreshGyroState()
+        showToast("Đã khôi phục toàn bộ cài đặt ARK mặc định")
     }
 
     func saveSettings() {
@@ -3308,26 +3405,22 @@ final class ScumArkTouchCanvasView: UIView {
 
     /// ARK Mobile-style direct sub-pixel camera rotation:
     /// - Linear, predictable 1:1 distance-to-angle turn (~1.06°/pt at default 1.65x -> effortless 1-swipe ~170° turn!)
-    /// - Horizon-stabilized vertical ratio (0.56x Y) so 360° spinning never pitches into ceiling/floor
-    /// - Smooth micro-aim taper (<1.8pt/sample) + zero sub-pixel loss + reliable ordered delivery (zero UDP drops!)
-    private func applyArkTouchLook(dxPts: CGFloat, dyPts: CGFloat, dt: TimeInterval, now: TimeInterval) {
+    /// - Customizable horizon-stabilized vertical ratio (default 0.56x Y) so 360° spinning never pitches into ceiling/floor
+    /// - Smooth micro-aim taper (<1.8pt/sample) + zero sub-pixel loss + single-packet per-frame flush (zero SCTP ping bloat!)
+    private func applyArkTouchLook(dxPts: CGFloat, dyPts: CGFloat, dt: TimeInterval, now: TimeInterval, flush: Bool = true) {
         guard dxPts != 0 || dyPts != 0 else { return }
         let speedPts = hypot(dxPts, dyPts)
         let microEase: CGFloat = speedPts < 1.8 ? (0.68 + 0.32 * (speedPts / 1.8)) : 1.0
         let baseScale = CGFloat(store.settings.fpsSensitivity) * 3.75 * microEase
+        let verticalRatio = CGFloat(min(max(store.settings.verticalLookRatio, 0.25), 1.0))
         let ySign: CGFloat = store.settings.invertY ? -1 : 1
         let scaledX = dxPts * baseScale
-        let scaledY = dyPts * baseScale * 0.56 * ySign
+        let scaledY = dyPts * baseScale * verticalRatio * ySign
 
         lookResidualX += scaledX
         lookResidualY += scaledY
-        let emitX = Int(lookResidualX.rounded(.towardZero))
-        let emitY = Int(lookResidualY.rounded(.towardZero))
-        lookResidualX -= CGFloat(emitX)
-        lookResidualY -= CGFloat(emitY)
-
-        if emitX != 0 || emitY != 0 {
-            store.dispatcher.moveArkCamera(dx: emitX, dy: emitY)
+        if flush {
+            flushArkLookResidual()
         }
 
         let safeDt = max(0.004, min(0.06, dt))
@@ -3341,6 +3434,17 @@ final class ScumArkTouchCanvasView: UIView {
             lookVelY = lookVelY * 0.55 + instVy * 0.45
         }
         lastLookMoveAt = now
+    }
+
+    private func flushArkLookResidual() {
+        let emitX = Int(lookResidualX.rounded(.towardZero))
+        let emitY = Int(lookResidualY.rounded(.towardZero))
+        lookResidualX -= CGFloat(emitX)
+        lookResidualY -= CGFloat(emitY)
+
+        if emitX != 0 || emitY != 0 {
+            store.dispatcher.moveArkCamera(dx: emitX, dy: emitY)
+        }
     }
 
     private func startCameraInertiaIfEligible(now: TimeInterval) {
@@ -3358,9 +3462,10 @@ final class ScumArkTouchCanvasView: UIView {
             lookVelY = 0
             return
         }
-        // Cap peak glide velocity so fast flicks feel silky & controlled, never spinning wildly
-        inertiaVelX = min(max(lookVelX * 0.52, -2200), 2200)
-        inertiaVelY = min(max(lookVelY * 0.14, -420), 420)
+        // Scale peak glide velocity cleanly by user-configured ARK inertia strength (default 1.0x)
+        let strength = CGFloat(min(max(store.settings.arkInertiaStrength, 0.2), 1.5))
+        inertiaVelX = min(max(lookVelX * 0.52 * strength, -2400 * strength), 2400 * strength)
+        inertiaVelY = min(max(lookVelY * 0.14 * strength, -420 * strength), 420 * strength)
         lookVelX = 0
         lookVelY = 0
         lastInertiaTimestamp = CACurrentMediaTime()
@@ -3389,7 +3494,9 @@ final class ScumArkTouchCanvasView: UIView {
         let dt = min(max(now - lastInertiaTimestamp, 1.0 / 120.0), 0.033)
         lastInertiaTimestamp = now
 
-        let decayX = CGFloat(pow(0.00085, dt))
+        let strength = min(max(store.settings.arkInertiaStrength, 0.2), 1.5)
+        let decayBaseX = 0.00025 + 0.00060 * strength
+        let decayX = CGFloat(pow(decayBaseX, dt))
         let decayY = CGFloat(pow(0.00015, dt))
         inertiaVelX *= decayX
         inertiaVelY *= decayY
@@ -3401,13 +3508,7 @@ final class ScumArkTouchCanvasView: UIView {
 
         lookResidualX += inertiaVelX * CGFloat(dt)
         lookResidualY += inertiaVelY * CGFloat(dt)
-        let emitX = Int(lookResidualX.rounded(.towardZero))
-        let emitY = Int(lookResidualY.rounded(.towardZero))
-        lookResidualX -= CGFloat(emitX)
-        lookResidualY -= CGFloat(emitY)
-        if emitX != 0 || emitY != 0 {
-            store.dispatcher.moveArkCamera(dx: emitX, dy: emitY)
-        }
+        flushArkLookResidual()
     }
 
     /// Deterministic end-to-end simulation of a 1:1 direct finger touch drag-and-drop across the screen,
@@ -3683,8 +3784,9 @@ final class ScumArkTouchCanvasView: UIView {
 
         // Position FPS buttons inside safe area so flipping Landscape-Left <-> Landscape-Right
         // never lets the Dynamic Island or Notch cover edge buttons.
-        // In Pure Hand-Touch Clean Mode, hide clutter buttons so 90%+ of screen stays open!
-        let minimalClean = store.settings.cleanMinimalHud && !store.settings.showSecondaryLeftButtons && !editing
+        // In Pure Hand-Touch Clean Mode, keep ONLY the 6 active edge-tucked pads visible even while
+        // dragging buttons in Layout Edit Mode so 16 hidden buttons never explode onto the screen!
+        let minimalClean = store.settings.cleanMinimalHud && !store.settings.showSecondaryLeftButtons
         let essentialRightPads: Set<ScumHudButtonID> = [.fireRight, .interact, .ads, .jump, .crouch, .reload]
 
         for (id, node) in buttonNodes {
@@ -3954,8 +4056,9 @@ final class ScumArkTouchCanvasView: UIView {
                 continue
             }
 
-            // 3. Open Left 38% = ARK Mobile Floating Movement Joystick (leaving massive 62% center-right canvas for camera!)
-            if pt.x < bounds.width * 0.38 && !stickActive {
+            // 3. Open Left Zone (default 38%, customizable 25%-50%) = ARK Mobile Floating Movement Joystick
+            let leftZoneRatio = CGFloat(min(max(store.settings.leftStickZoneWidth, 0.25), 0.50))
+            if pt.x < bounds.width * leftZoneRatio && !stickActive {
                 let safeRect = safeLayoutRect
                 let origin = store.settings.floatingLeftStick
                     ? pt
@@ -4028,10 +4131,16 @@ final class ScumArkTouchCanvasView: UIView {
                 }
                 for sample in samples {
                     let spt = sample.preciseLocation(in: self)
-                    applyArkTouchLook(dxPts: spt.x - lastPt.x, dyPts: spt.y - lastPt.y, dt: sampleDt, now: now)
+                    applyArkTouchLook(dxPts: spt.x - lastPt.x, dyPts: spt.y - lastPt.y, dt: sampleDt, now: now, flush: false)
                     lastPt = spt
                 }
-                let moved = wasMoved || hypot(pt.x - startPt.x, pt.y - startPt.y) > 9
+                flushArkLookResidual()
+                let swipeDist = hypot(pt.x - startPt.x, pt.y - startPt.y)
+                if swipeDist > 25 && store.postInteractLootPromptVisible {
+                    store.inventoryWatcher.disarm()
+                    store.postInteractLootPromptVisible = false
+                }
+                let moved = wasMoved || swipeDist > 9
                 roles[tid] = .look(lastPoint: lastPt, startPoint: startPt, startTime: startTime, moved: moved)
 
             case .button(let id, var lastPt):
@@ -4040,9 +4149,10 @@ final class ScumArkTouchCanvasView: UIView {
                     let sampleDt = 1.0 / 120.0
                     for sample in samples {
                         let spt = sample.preciseLocation(in: self)
-                        applyArkTouchLook(dxPts: spt.x - lastPt.x, dyPts: spt.y - lastPt.y, dt: sampleDt, now: now)
+                        applyArkTouchLook(dxPts: spt.x - lastPt.x, dyPts: spt.y - lastPt.y, dt: sampleDt, now: now, flush: false)
                         lastPt = spt
                     }
+                    flushArkLookResidual()
                     roles[tid] = .button(id: id, lastPoint: lastPt)
                 }
 
@@ -4469,6 +4579,7 @@ final class ScumArkTouchCanvasView: UIView {
             reloadCheckTriggered = false
             store.dispatcher.pressKey(.r)
             if store.settings.cleanMinimalHud {
+                let holdDelay = min(max(store.settings.holdActionDelaySec, 0.22), 0.50) + 0.04
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.reloadCheckTriggered = true
@@ -4478,7 +4589,7 @@ final class ScumArkTouchCanvasView: UIView {
                     self.store.showToast("🔍 Kiểm tra đạn (Shift+R)")
                 }
                 reloadCheckWorkItem = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: work)
             }
         case .jump:
             store.dispatcher.pressKey(.space)
@@ -4486,6 +4597,7 @@ final class ScumArkTouchCanvasView: UIView {
             crouchProneWorkItem?.cancel()
             crouchProneTriggered = false
             if store.settings.cleanMinimalHud {
+                let holdDelay = min(max(store.settings.holdActionDelaySec, 0.22), 0.50)
                 let work = DispatchWorkItem { [weak self] in
                     guard let self else { return }
                     self.crouchProneTriggered = true
@@ -4494,7 +4606,7 @@ final class ScumArkTouchCanvasView: UIView {
                     self.store.showToast("🧎 Nằm sát đất (X)")
                 }
                 crouchProneWorkItem = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: work)
             } else {
                 store.dispatcher.tapKey(.c)
             }
@@ -4733,6 +4845,8 @@ final class ScumArkTouchCanvasView: UIView {
         directHoldRightClickWorkItem?.cancel()
         if !isRepeatTap && !store.dragLockActive && !store.lockpickHoldingF {
             let holdNorm = normPt
+            let menuHoldSec = min(max(store.settings.directRightClickHoldSec, 0.32), 0.70)
+            let inspectHoldSec = min(0.18, max(0.12, menuHoldSec * 0.33))
             let inspectWork = DispatchWorkItem { [weak self] in
                 guard let self, self.trackpadTouches.count == 1, !self.directRightClickTriggered, !self.directDragActive else { return }
                 self.directHoldInspectWorkItem = nil
@@ -4741,7 +4855,7 @@ final class ScumArkTouchCanvasView: UIView {
                 self.store.dispatcher.pressKey(.ctrl)
             }
             directHoldInspectWorkItem = inspectWork
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: inspectWork)
+            DispatchQueue.main.asyncAfter(deadline: .now() + inspectHoldSec, execute: inspectWork)
 
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.trackpadTouches.count == 1 else { return }
@@ -4759,7 +4873,7 @@ final class ScumArkTouchCanvasView: UIView {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.018, execute: rmbWork)
             }
             directHoldRightClickWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.48, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + menuHoldSec, execute: work)
         }
     }
 
@@ -4813,8 +4927,9 @@ final class ScumArkTouchCanvasView: UIView {
                 continue
             }
 
-            // 9.5pt deadzone absorbs natural adult fingertip pad roll during 0.16s Gun-Info Hold / 0.48s Action-Menu Hold!
-            guard wasMoved || dist >= 9.5 else { continue }
+            // Customizable deadzone (default 9.5pt) absorbs adult fingertip pad roll during Gun-Info / Action-Menu Hold!
+            let holdDeadzone = CGFloat(min(max(store.settings.directHoldDeadzonePt, 5.0), 16.0))
+            guard wasMoved || dist >= holdDeadzone else { continue }
 
             releaseDirectHoldInspectIfNeeded()
             directHoldRightClickWorkItem?.cancel()
@@ -5231,7 +5346,10 @@ struct ScumArkTouchHUDLayer: View {
                                 .transition(.move(edge: .top).combined(with: .opacity))
                         }
 
-                        if let toast = store.toastText, !store.isInventoryMouseMode {
+                        if let toast = store.toastText,
+                           !store.isInventoryMouseMode,
+                           !store.showExtraDrawer,
+                           !store.showLockpickPanel {
                             Text(toast)
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(.white.opacity(0.95))
@@ -5959,7 +6077,7 @@ struct ScumArkTouchHUDLayer: View {
 
     private var layoutEditBottomBar: some View {
         HStack(spacing: 12) {
-            Text("Kéo từng nút tới vị trí mong muốn")
+            Text("🖐 Kéo từng nút tới vị trí ưng ý")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
 
@@ -5969,7 +6087,7 @@ struct ScumArkTouchHUDLayer: View {
             .font(.caption.weight(.bold))
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(Color.orange.opacity(0.75), in: Capsule())
+            .background(Color.orange.opacity(0.82), in: Capsule())
             .foregroundStyle(.white)
 
             Button("Lưu & Xong") {
@@ -5980,13 +6098,14 @@ struct ScumArkTouchHUDLayer: View {
             .font(.caption.weight(.bold))
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
-            .background(Color.green.opacity(0.85), in: Capsule())
+            .background(Color.green.opacity(0.90), in: Capsule())
             .foregroundStyle(.white)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.cyan.opacity(0.8), lineWidth: 1.5))
+        .background(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.95), in: Capsule())
+        .overlay(Capsule().stroke(Color.cyan.opacity(0.82), lineWidth: 1.4))
+        .preferredColorScheme(.dark)
     }
 
     private func hudPill(
@@ -6269,6 +6388,7 @@ private struct ScumLootRadarOverlay: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
+        .preferredColorScheme(.dark)
     }
 
     private func tabButton(title: String, tag: Int) -> some View {
@@ -6875,10 +6995,14 @@ private struct ScumQuickChatOverlay: View {
             }
             .padding(14)
             .frame(maxWidth: 490)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background(
+                Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.95),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
             .padding(.horizontal, 16)
         }
+        .preferredColorScheme(.dark)
     }
 
     private func directKeyBtn(_ title: String, action: @escaping () -> Void) -> some View {
@@ -6927,153 +7051,367 @@ private struct ScumHudSettingsOverlay: View {
     var onReconnectDirect: (() -> Void)? = nil
     var onApplyLowLatencyPreset: (() -> Void)? = nil
 
+    private let tabItems: [(Int, String)] = [
+        (0, "🎯 Camera ARK"),
+        (1, "🕹 Điều khiển"),
+        (2, "🎒 Túi đồ 1:1"),
+        (3, "🎨 Giao diện"),
+        (4, "🔓 Khóa & Mạng")
+    ]
+
     var body: some View {
         ZStack {
-            Color.black.opacity(0.45)
+            Color.black.opacity(0.58)
                 .ignoresSafeArea()
                 .onTapGesture {
                     store.saveSettings()
                     store.showSettingsSheet = false
                 }
 
-            VStack(spacing: 12) {
-                HStack {
+            VStack(spacing: 9) {
+                HStack(spacing: 8) {
                     Label("Cài đặt SCUM ARK HUD", systemImage: "gamecontroller.fill")
-                        .font(.headline)
+                        .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                     Spacer()
-                    Button("Xong") {
+                    Button {
                         store.saveSettings()
                         store.showSettingsSheet = false
+                    } label: {
+                        Text("Xong")
+                            .font(.caption.weight(.heavy))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 5)
+                            .background(Color.green, in: Capsule())
                     }
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.green)
+                    .buttonStyle(.plain)
+                }
+
+                // 5-Category Quick Pill Bar (zero endless scrolling on landscape iPhone!)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(tabItems, id: \.0) { item in
+                            let active = store.settingsTab == item.0
+                            Button {
+                                store.settingsTab = item.0
+                            } label: {
+                                Text(item.1)
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(active ? .black : .white.opacity(0.88))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5.5)
+                                    .background(
+                                        active ? Color.green : Color.white.opacity(0.10),
+                                        in: Capsule()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
 
                 ScrollView {
-                    VStack(spacing: 10) {
-                        HStack(spacing: 8) {
-                            if let onApplyLowLatencyPreset {
-                                Button {
-                                    onApplyLowLatencyPreset()
-                                    store.showToast("Đã bật 20:9 + Nét + L4S cho iPhone 12 Pro")
-                                } label: {
-                                    Label("Tối ưu iPhone (20:9 + L4S)", systemImage: "sparkles")
-                                        .font(.caption.weight(.bold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 9)
-                                        .background(Color.green.opacity(0.34), in: RoundedRectangle(cornerRadius: 10))
-                                        .foregroundStyle(.white)
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            if let onReconnectDirect {
-                                Button {
-                                    store.saveSettings()
-                                    store.showSettingsSheet = false
-                                    onReconnectDirect()
-                                } label: {
-                                    Label(isVpnActive ? "VPN bật • Nối lại" : "Nối mạng trực tiếp", systemImage: "bolt.horizontal.fill")
-                                        .font(.caption.weight(.bold))
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 9)
-                                        .background((isVpnActive ? Color.yellow : Color.blue).opacity(0.34), in: RoundedRectangle(cornerRadius: 10))
-                                        .foregroundStyle(.white)
-                                }
-                                .buttonStyle(.plain)
-                            }
+                    VStack(spacing: 9) {
+                        switch store.settingsTab {
+                        case 0:
+                            cameraArkSection
+                        case 1:
+                            controlsSection
+                        case 2:
+                            inventoryTouchSection
+                        case 3:
+                            layoutDisplaySection
+                        default:
+                            lockpickNetworkSection
                         }
-
-                        HStack(spacing: 8) {
-                            Button {
-                                store.showSettingsSheet = false
-                                store.overlayMode = .fps
-                                store.showExtraDrawer = false
-                                store.isEditingLayout = true
-                            } label: {
-                                Label("Kéo sửa vị trí nút", systemImage: "hand.draw.fill")
-                                    .font(.caption.weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 9)
-                                    .background(Color.cyan.opacity(0.30), in: RoundedRectangle(cornerRadius: 10))
-                                    .foregroundStyle(.white)
-                            }
-                            .buttonStyle(.plain)
-
-                            Button {
-                                store.resetLayoutPositions()
-                            } label: {
-                                Label("Đặt lại mặc định", systemImage: "arrow.counterclockwise")
-                                    .font(.caption.weight(.bold))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 9)
-                                    .background(Color.orange.opacity(0.28), in: RoundedRectangle(cornerRadius: 10))
-                                    .foregroundStyle(.white)
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        Toggle("✨ Giao diện Chạm Tay Tối Giản (Ẩn nút che màn hình)", isOn: $store.settings.cleanMinimalHud)
-                        Toggle("📱 Full màn hình chừa Tai Thỏ (Chuẩn iPhone 12 Pro)", isOn: $store.settings.notchSafeFullScreen)
-
-                        if let onToggleStretchToFill {
-                            Toggle("Phóng đầy khung hình video (bỏ viền đen trên/dưới)", isOn: Binding(
-                                get: { stretchToFill },
-                                set: { onToggleStretchToFill($0) }
-                            ))
-                        }
-
-                        Toggle("👆 Chạm & Kéo thả đồ trực tiếp bằng tay (1:1)", isOn: $store.settings.directFingerLoot)
-                        if store.settings.directFingerLoot {
-                            sliderRow("Chuẩn tỉ lệ chạm trực tiếp (1:1 / 1.5x)", value: $store.settings.directTouchScale, range: 0.75...1.75, format: "%.2fx")
-                        }
-                        sliderRow("Tốc độ chuột Rê (Trackpad lên tới 5x)", value: $store.settings.mouseSensitivity, range: 0.5...5.0, format: "%.2fx")
-                        sliderRow("Tốc độ xoay camera FPS (lên tới 5x)", value: $store.settings.fpsSensitivity, range: 0.5...5.0, format: "%.2fx")
-                        sliderRow("Độ rõ nút (Mờ / Nổi)", value: $store.settings.hudOpacity, range: 0.15...0.90, format: "%.0f%%", multiplier: 100)
-                        sliderRow("Kích thước nút", value: $store.settings.buttonScale, range: 0.70...1.20, format: "%.0f%%", multiplier: 100)
-
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Cảm biến xoay điện thoại để ngắm (Gyroscope)")
-                            Picker("Gyroscope", selection: $store.settings.gyroMode) {
-                                ForEach(ScumGyroMode.allCases) { mode in
-                                    Text(mode.label).tag(mode)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                        }
-
-                        if store.settings.gyroMode != .off {
-                            sliderRow("Độ nhạy Gyroscope", value: $store.settings.gyroSensitivity, range: 0.3...2.5, format: "%.2fx")
-                        }
-
-                        Toggle("⚡ Đẩy cần tự cuộn chạy nhanh tối đa (Chuẩn SCUM)", isOn: $store.settings.joystickAutoSprint)
-                        Toggle("🌀 Quán tính xoay camera mượt kiểu ARK Mobile", isOn: $store.settings.arkCameraInertia)
-                        Toggle("Joystick nổi kiểu ARK (chạm đâu chạy đó bên trái)", isOn: $store.settings.floatingLeftStick)
-                        Toggle("Chạm nhanh nửa phải để đánh / bắn (kiểu ARK)", isOn: $store.settings.rightTapAttack)
-                        Toggle("Ngắm (ADS) dạng bật/tắt 1 chạm (thay vì giữ)", isOn: $store.settings.adsToggleMode)
-                        Toggle("Nghiêng Q/E dạng bật/tắt 1 chạm", isOn: $store.settings.leanToggleMode)
-                        Toggle("Tự chuyển sang Chuột khi mở Balo / Map", isOn: $store.settings.autoMouseOnTab)
-                        Toggle("Hiện đủ 10 ô Hotbar (1–0 thay vì 1–5)", isOn: $store.settings.fullTenSlotHotbar)
-                        Toggle("Hiện thêm nút phụ (Ctrl / Alt / X)", isOn: $store.settings.showSecondaryLeftButtons)
-                        Toggle("Đảo trục dọc camera (Invert Y)", isOn: $store.settings.invertY)
                     }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.white)
                     .tint(.green)
+                    .padding(.vertical, 2)
                 }
-                .frame(maxHeight: 290)
+                .frame(maxHeight: 248)
             }
-            .padding(16)
-            .frame(maxWidth: 480)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
-            .padding(.horizontal, 16)
+            .padding(12)
+            .frame(maxWidth: 590, maxHeight: 344)
+            .background(
+                Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.96),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.green.opacity(0.40), lineWidth: 1.0)
+            )
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
+        .preferredColorScheme(.dark)
         .onChangeCompat(of: store.settings) { _ in
             store.saveSettings()
             store.refreshGyroState()
         }
+    }
+
+    // MARK: Tab 0 — ARK Mobile Camera Feel & Gyro
+
+    private var cameraArkSection: some View {
+        VStack(spacing: 8) {
+            settingsCard {
+                Text("Chọn nhanh kiểu xoay camera")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.cyan)
+                HStack(spacing: 6) {
+                    ForEach(ScumArkControlPreset.allCases) { preset in
+                        let selected = isPresetActive(preset)
+                        Button {
+                            store.applyControlPreset(preset)
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(preset.title)
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(selected ? .black : .white)
+                                Text(preset.subtitle)
+                                    .font(.system(size: 8.5, weight: .medium))
+                                    .foregroundStyle(selected ? .black.opacity(0.78) : .white.opacity(0.68))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(
+                                selected ? Color.green : Color.white.opacity(0.10),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            settingsCard {
+                sliderRow("Tốc độ xoay ngang (X)", value: $store.settings.fpsSensitivity, range: 0.5...5.0, format: "%.2fx")
+                sliderRow("Tỉ lệ xoay dọc (Y/X • chống chúi đất)", value: $store.settings.verticalLookRatio, range: 0.25...1.00, format: "%.0f%%", multiplier: 100)
+                Toggle("🌀 Quán tính trượt mượt kiểu ARK Mobile", isOn: $store.settings.arkCameraInertia)
+                if store.settings.arkCameraInertia {
+                    sliderRow("Độ trượt quán tính ARK", value: $store.settings.arkInertiaStrength, range: 0.2...1.5, format: "%.2fx")
+                }
+                Toggle("Đảo trục dọc camera (Invert Y)", isOn: $store.settings.invertY)
+            }
+
+            settingsCard {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Cảm biến nghiêng điện thoại để ngắm (Gyroscope)")
+                    Picker("Gyroscope", selection: $store.settings.gyroMode) {
+                        ForEach(ScumGyroMode.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if store.settings.gyroMode != .off {
+                    sliderRow("Độ nhạy Gyroscope", value: $store.settings.gyroSensitivity, range: 0.3...2.5, format: "%.2fx")
+                }
+            }
+        }
+    }
+
+    // MARK: Tab 1 — Movement & Combat Controls
+
+    private var controlsSection: some View {
+        VStack(spacing: 8) {
+            settingsCard {
+                sliderRow("Vùng chạm Joystick bên trái", value: $store.settings.leftStickZoneWidth, range: 0.25...0.50, format: "%.0f%%", multiplier: 100)
+                Toggle("Joystick nổi kiểu ARK (chạm đâu chạy đó bên trái)", isOn: $store.settings.floatingLeftStick)
+                Toggle("⚡ Đẩy cần tự cuộn chạy nhanh tối đa (Chuẩn SCUM)", isOn: $store.settings.joystickAutoSprint)
+            }
+
+            settingsCard {
+                sliderRow("Thời gian giữ nút (C→Nằm X / R→Xem đạn)", value: $store.settings.holdActionDelaySec, range: 0.22...0.50, format: "%.2fs")
+                Toggle("Ngắm (ADS) dạng bật/tắt 1 chạm (thay vì giữ)", isOn: $store.settings.adsToggleMode)
+                Toggle("Nghiêng Q/E dạng bật/tắt 1 chạm", isOn: $store.settings.leanToggleMode)
+                Toggle("Chạm nhanh nửa phải để đánh / bắn (kiểu ARK)", isOn: $store.settings.rightTapAttack)
+            }
+        }
+    }
+
+    // MARK: Tab 2 — Inventory & 1:1 Direct Finger Loot
+
+    private var inventoryTouchSection: some View {
+        VStack(spacing: 8) {
+            settingsCard {
+                Toggle("👆 Chạm & Kéo thả đồ trực tiếp bằng tay (1:1)", isOn: $store.settings.directFingerLoot)
+                if store.settings.directFingerLoot {
+                    sliderRow("Chuẩn tỉ lệ chạm trực tiếp (1:1 / 1.5x)", value: $store.settings.directTouchScale, range: 0.75...1.75, format: "%.2fx")
+                }
+                Toggle("Tự bật Chạm Tay 1:1 khi mở Túi đồ / Bản đồ", isOn: $store.settings.autoMouseOnTab)
+                Toggle("👁 Tự về FPS khi đóng Túi đồ trong game", isOn: $store.settings.autoExitInventoryVision)
+            }
+
+            settingsCard {
+                sliderRow("Chống rung đầu ngón khi giữ xem súng / mở Menu", value: $store.settings.directHoldDeadzonePt, range: 5.0...16.0, format: "%.1fpt")
+                sliderRow("Thời gian giữ mở Menu Chuột Phải", value: $store.settings.directRightClickHoldSec, range: 0.32...0.70, format: "%.2fs")
+                sliderRow("Tốc độ chuột Rê (Trackpad dự phòng)", value: $store.settings.mouseSensitivity, range: 0.5...5.0, format: "%.2fx")
+            }
+        }
+    }
+
+    // MARK: Tab 3 — HUD Layout & Display
+
+    private var layoutDisplaySection: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    store.showSettingsSheet = false
+                    store.overlayMode = .fps
+                    store.showExtraDrawer = false
+                    store.isEditingLayout = true
+                } label: {
+                    Label("Kéo sửa vị trí nút", systemImage: "hand.draw.fill")
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.cyan.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    store.resetLayoutPositions()
+                } label: {
+                    Label("Đặt lại vị trí nút", systemImage: "arrow.counterclockwise")
+                        .font(.caption.weight(.bold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.orange.opacity(0.30), in: RoundedRectangle(cornerRadius: 10))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+
+            settingsCard {
+                Toggle("✨ Giao diện Chạm Tay Tối Giản ARK (6 nút gọn cạnh phải)", isOn: $store.settings.cleanMinimalHud)
+                Toggle("📱 Full màn hình chừa Tai Thỏ (Chuẩn iPhone 12 Pro)", isOn: $store.settings.notchSafeFullScreen)
+                if let onToggleStretchToFill {
+                    Toggle("Phóng đầy khung hình video (bỏ viền đen trên/dưới)", isOn: Binding(
+                        get: { stretchToFill },
+                        set: { onToggleStretchToFill($0) }
+                    ))
+                }
+            }
+
+            settingsCard {
+                sliderRow("Độ rõ nút (Mờ / Nổi)", value: $store.settings.hudOpacity, range: 0.15...0.90, format: "%.0f%%", multiplier: 100)
+                sliderRow("Kích thước nút", value: $store.settings.buttonScale, range: 0.70...1.20, format: "%.0f%%", multiplier: 100)
+                Toggle("Hiện đủ 10 ô Hotbar (1–0 thay vì 1–5)", isOn: $store.settings.fullTenSlotHotbar)
+                Toggle("Hiện thêm nút phụ (Ctrl / Alt / H)", isOn: $store.settings.showSecondaryLeftButtons)
+            }
+        }
+    }
+
+    // MARK: Tab 4 — Lockpick, Network & Reset
+
+    private var lockpickNetworkSection: some View {
+        VStack(spacing: 8) {
+            if onApplyLowLatencyPreset != nil || onReconnectDirect != nil {
+                HStack(spacing: 8) {
+                    if let onApplyLowLatencyPreset {
+                        Button {
+                            onApplyLowLatencyPreset()
+                            store.showToast("Đã bật 20:9 + Nét + L4S cho iPhone 12 Pro")
+                        } label: {
+                            Label("Tối ưu iPhone (20:9 + L4S)", systemImage: "sparkles")
+                                .font(.caption.weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(Color.green.opacity(0.36), in: RoundedRectangle(cornerRadius: 10))
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if let onReconnectDirect {
+                        Button {
+                            store.saveSettings()
+                            store.showSettingsSheet = false
+                            onReconnectDirect()
+                        } label: {
+                            Label(isVpnActive ? "VPN bật • Nối lại" : "Nối mạng trực tiếp", systemImage: "bolt.horizontal.fill")
+                                .font(.caption.weight(.bold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background((isVpnActive ? Color.yellow : Color.blue).opacity(0.36), in: RoundedRectangle(cornerRadius: 10))
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            settingsCard {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Chế độ Cậy Khóa Vàng (Lockpick)")
+                    Picker("Cậy Khóa", selection: $store.settings.autoLockpickMode) {
+                        ForEach(ScumAutoLockpickMode.allCases) { mode in
+                            Text(mode == .aiGoldSolver ? "🤖 AI Khóa Vàng" : "⚡ Nhấp F + 0.2x").tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                sliderRow(
+                    "Chuẩn cung xoay 180° khóa",
+                    value: Binding(
+                        get: { Double(store.settings.lockpickArcMickeys) },
+                        set: { store.settings.lockpickArcMickeys = Int(($0 / 20.0).rounded()) * 20 }
+                    ),
+                    range: 240...960,
+                    format: "%.0fpx"
+                )
+                Toggle("Tự lặp lại nếu gãy kẹp tóc", isOn: $store.settings.autoLockpickRetryLoop)
+            }
+
+            Button {
+                store.resetAllSettingsToDefaults()
+            } label: {
+                Label("Khôi phục toàn bộ Cài đặt ARK mặc định", systemImage: "arrow.uturn.backward.circle.fill")
+                    .font(.caption.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(Color.red.opacity(0.28), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.red.opacity(0.45), lineWidth: 0.8))
+                    .foregroundStyle(.white)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func isPresetActive(_ preset: ScumArkControlPreset) -> Bool {
+        switch preset {
+        case .arkBalanced:
+            return abs(store.settings.fpsSensitivity - 1.65) < 0.05
+                && abs(store.settings.verticalLookRatio - 0.56) < 0.03
+                && store.settings.arkCameraInertia
+        case .fastPvP:
+            return abs(store.settings.fpsSensitivity - 2.35) < 0.05
+                && abs(store.settings.verticalLookRatio - 0.50) < 0.03
+                && store.settings.arkCameraInertia
+        case .precisionAim:
+            return abs(store.settings.fpsSensitivity - 1.15) < 0.05
+                && !store.settings.arkCameraInertia
+        }
+    }
+
+    private func settingsCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            content()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .stroke(Color.white.opacity(0.11), lineWidth: 0.8)
+        )
     }
 
     private func sliderRow(
@@ -7088,7 +7426,7 @@ private struct ScumHudSettingsOverlay: View {
                 Text(title)
                 Spacer()
                 Text(String(format: format, value.wrappedValue * multiplier))
-                    .monospacedDigit()
+                    .font(.caption.weight(.bold).monospacedDigit())
                     .foregroundStyle(.green)
             }
             Slider(value: value, in: range)
