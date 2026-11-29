@@ -1190,6 +1190,170 @@ final class ScumArkTouchHUDTests: XCTestCase {
             s.autoLockpickStatus = "🔥 Pha 3: Đẩy bung chốt Vàng tại 14°!"
             s.toastText = nil
         }
+        try await renderScenario(filename: "11-loot-radar-map.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.settings.currentMapSector = "B3"
+            s.settings.preferredLootNeed = .lockpickTools
+            s.openLootRadar(tab: 0)
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "12-building-loot-scanner.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.openLootRadar(tab: 1)
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "13-fps-pinned-waypoint.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.settings.currentMapSector = "B3"
+            if let route = ScumLootIntelligenceDB.nearestPOIs(fromSector: "B3", category: .policeEarlyGuns).first {
+                s.pinLootRoute(route)
+            }
+            s.toastText = nil
+        }
+    }
+
+    // MARK: - 5B. Comprehensive Loot Radar, Compass Math & Cross-Feature State-Machine Stress Test
+
+    func testComprehensiveAllFeaturesStateMachineAndLootRadarEndToEnd() async throws {
+        // 1. Verify exact SCUM 5x5 grid orientation: Rows D..Z (North->South), Cols 4..0 (West->East)
+        let nw = try XCTUnwrap(ScumLootIntelligenceDB.sectorCenter(for: "D4"))
+        let se = try XCTUnwrap(ScumLootIntelligenceDB.sectorCenter(for: "Z0"))
+        let center = try XCTUnwrap(ScumLootIntelligenceDB.sectorCenter(for: "B2"))
+        XCTAssertEqual(nw.x, 0.5, accuracy: 0.001)
+        XCTAssertEqual(nw.y, 0.5, accuracy: 0.001)
+        XCTAssertEqual(se.x, 4.5, accuracy: 0.001)
+        XCTAssertEqual(se.y, 4.5, accuracy: 0.001)
+        XCTAssertEqual(center.x, 2.5, accuracy: 0.001)
+        XCTAssertEqual(center.y, 2.5, accuracy: 0.001)
+        XCTAssertNil(ScumLootIntelligenceDB.sectorCenter(for: "X9"), "Invalid sector code must return nil")
+
+        // 2. Verify compass bearing math matches SCUM's in-game 0..360° top compass
+        let northPOI = ScumMapPOI(id: "t_n", name: "North", sector: "D2", gridX: 2.5, gridY: 0.5, categories: [.policeEarlyGuns], lootSummary: "A", dangerHint: "B")
+        let eastPOI  = ScumMapPOI(id: "t_e", name: "East",  sector: "B0", gridX: 4.5, gridY: 2.5, categories: [.policeEarlyGuns], lootSummary: "A", dangerHint: "B")
+        let southPOI = ScumMapPOI(id: "t_s", name: "South", sector: "Z2", gridX: 2.5, gridY: 4.5, categories: [.policeEarlyGuns], lootSummary: "A", dangerHint: "B")
+        let westPOI  = ScumMapPOI(id: "t_w", name: "West",  sector: "B4", gridX: 0.5, gridY: 2.5, categories: [.policeEarlyGuns], lootSummary: "A", dangerHint: "B")
+
+        let rN = ScumLootIntelligenceDB.route(fromSector: "B2", to: northPOI)
+        let rE = ScumLootIntelligenceDB.route(fromSector: "B2", to: eastPOI)
+        let rS = ScumLootIntelligenceDB.route(fromSector: "B2", to: southPOI)
+        let rW = ScumLootIntelligenceDB.route(fromSector: "B2", to: westPOI)
+        XCTAssertEqual(rN.bearingDegrees, 0)
+        XCTAssertEqual(rN.compassLabel, "Bắc")
+        XCTAssertEqual(rE.bearingDegrees, 90)
+        XCTAssertEqual(rE.compassLabel, "Đông")
+        XCTAssertEqual(rS.bearingDegrees, 180)
+        XCTAssertEqual(rS.compassLabel, "Nam")
+        XCTAssertEqual(rW.bearingDegrees, 270)
+        XCTAssertEqual(rW.compassLabel, "Tây")
+        XCTAssertEqual(rE.distanceKm, 2.0 * 3.04, accuracy: 0.02)
+
+        // 3. Verify all 8 Need Categories & Building Pre-Loot Scanner entries
+        for cat in ScumLootNeedCategory.allCases {
+            let results = ScumLootIntelligenceDB.nearestPOIs(fromSector: "B2", category: cat, limit: 5)
+            XCTAssertFalse(results.isEmpty, "Category \(cat.rawValue) must have verified SCUM POIs")
+            for idx in 1..<results.count {
+                XCTAssertLessThanOrEqual(results[idx - 1].distanceKm, results[idx].distanceKm, "Results must be sorted nearest-first")
+            }
+        }
+        XCTAssertEqual(ScumLootIntelligenceDB.nearestPOIs(fromSector: "B0", category: .lockpickTools).first?.poi.id, "scrapyard_b0")
+        XCTAssertEqual(ScumLootIntelligenceDB.nearestPOIs(fromSector: "B4", category: .policeEarlyGuns).first?.poi.id, "police_preko_b4")
+        XCTAssertEqual(ScumLootIntelligenceDB.nearestPOIs(fromSector: "C0", category: .highTierSpecial).first?.poi.id, "nuclear_c0")
+        XCTAssertGreaterThanOrEqual(ScumLootIntelligenceDB.buildingGuides.filter { $0.stars == 5 }.count, 4)
+        XCTAssertGreaterThanOrEqual(ScumLootIntelligenceDB.buildingGuides.filter { $0.stars == 1 }.count, 2)
+
+        // 4. Cross-Feature State-Machine & Mutual-Exclusion Stress Test (Lockpick + Semi-Auto + Radar + Driving + Tab/Health/Map)
+        let (bridge, sink) = makeBridgeAndSink()
+        let store = ScumArkHudStore()
+        store.settings = ScumArkSettings()
+        store.configureForSession(gameTitle: "SCUM", inputBridge: bridge)
+
+        let canvas = ScumArkTouchCanvasView(store: store)
+        canvas.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+        canvas.layoutIfNeeded()
+
+        // Pin Scrapyard B0 from B3 -> switch preferredLootNeed to Medical -> move player to B1 -> pin MUST still recompute!
+        store.selectCurrentSector("B3")
+        let scrapRouteFromB3 = try XCTUnwrap(ScumLootIntelligenceDB.nearestPOIs(fromSector: "B3", category: .lockpickTools).first(where: { $0.poi.id == "scrapyard_b0" }))
+        store.pinLootRoute(scrapRouteFromB3)
+        XCTAssertFalse(store.showLootRadarSheet, "Pinning a route must close the radar modal and return to gameplay")
+        let initialDist = try XCTUnwrap(store.pinnedLootWaypoint?.distanceKm)
+
+        store.settings.preferredLootNeed = .medicalMeds // Unrelated category!
+        store.selectCurrentSector("B1")                 // Move 2 sectors closer East toward B0!
+        let updatedDist = try XCTUnwrap(store.pinnedLootWaypoint?.distanceKm)
+        XCTAssertLessThan(updatedDist, initialDist - 4.5, "Moving from B3 -> B1 must shrink pinned B0 waypoint distance even when browsing another category")
+
+        // Start Semi-Auto 13Hz Feather Lockpick + Auto-Run + Lean -> then open Loot Radar -> all active inputs & lockpick must stop cleanly!
+        store.setAutoRun(true)
+        store.toggleLean(.left)
+        store.settings.autoLockpickMode = .semiAutoFeatherSniper
+        store.startAutoLockpick(timingScale: 0.25)
+        XCTAssertTrue(store.showLockpickPanel)
+        XCTAssertTrue(store.autoLockpickRunning)
+        try await Task.sleep(nanoseconds: 60_000_000)
+
+        store.openLootRadar(tab: 1)
+        XCTAssertTrue(store.showLootRadarSheet)
+        XCTAssertEqual(store.lootRadarTab, 1)
+        XCTAssertFalse(store.showLockpickPanel, "Opening Loot Radar must dismiss Lockpick Panel")
+        XCTAssertFalse(store.autoLockpickRunning, "Opening Loot Radar must cancel running Auto-Lockpick task")
+        XCTAssertFalse(store.autoRunActive)
+        XCTAssertEqual(store.leanState, .none)
+
+        // Open Lockpick Panel again, then switch directly into Inventory, Health, Map, and Driving modes:
+        // Lockpick Panel MUST auto-dismiss on mode switches so FPS/Inventory touches never get trapped in .lockpickSniper!
+        store.toggleLockpickPanel()
+        XCTAssertTrue(store.showLockpickPanel)
+        store.triggerInventoryTab(ignoreDebounce: true)
+        XCTAssertEqual(store.overlayMode, .inventory)
+        XCTAssertFalse(store.showLockpickPanel, "Entering Inventory mode must auto-dismiss Lockpick Panel")
+
+        store.toggleLockpickPanel()
+        XCTAssertTrue(store.showLockpickPanel)
+        store.triggerHealthOverlay(ignoreDebounce: true)
+        XCTAssertEqual(store.overlayMode, .health)
+        XCTAssertFalse(store.showLockpickPanel, "Entering Health mode must auto-dismiss Lockpick Panel")
+
+        store.toggleLockpickPanel()
+        XCTAssertTrue(store.showLockpickPanel)
+        store.triggerMapToggle(ignoreDebounce: true)
+        XCTAssertEqual(store.overlayMode, .map)
+        XCTAssertFalse(store.showLockpickPanel, "Entering Map mode must auto-dismiss Lockpick Panel")
+
+        store.toggleLockpickPanel()
+        XCTAssertTrue(store.showLockpickPanel)
+        store.toggleDrivingMode()
+        XCTAssertTrue(store.isDrivingMode)
+        XCTAssertFalse(store.showLockpickPanel, "Entering Driving mode must auto-dismiss Lockpick Panel")
+        store.toggleDrivingMode()
+
+        store.clearPinnedLootRoute()
+        XCTAssertNil(store.pinnedLootWaypoint)
+
+        try await Task.sleep(nanoseconds: 120_000_000)
+        store.releaseAllInputs()
+        try await Task.sleep(nanoseconds: 60_000_000)
+
+        // Verify every single emitted packet is valid NVST and ZERO keys or mouse buttons leaked!
+        let packets = sink.packets
+        try assertAllPacketsValidForNativeNVST(packets)
+        var keyNet: [UInt16: Int] = [:]
+        var mouseNet: [UInt8: Int] = [:]
+        for p in packets {
+            if let k = decodeKeyEvent(p.data) {
+                keyNet[k.vk, default: 0] += (k.type == 3 ? 1 : -1)
+            }
+            if let t = decodePacketType(p.data), t == 8 || t == 9 {
+                var bytes = [UInt8](p.data)
+                if bytes.first == 0x22 { bytes.removeFirst() }
+                if bytes.count >= 5 {
+                    mouseNet[bytes[4], default: 0] += (t == 8 ? 1 : -1)
+                }
+            }
+        }
+        for (vk, net) in keyNet {
+            XCTAssertEqual(net, 0, "Stuck key VK 0x\(String(vk, radix: 16)) net=\(net)")
+        }
+        for (btn, net) in mouseNet {
+            XCTAssertEqual(net, 0, "Stuck mouse button \(btn) net=\(net)")
+        }
     }
 
     // MARK: - 6. Smart Low-Ping ("Nhanh nhất") & Least-Crowded Server Ranking + #2 Automatic Failover
