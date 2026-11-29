@@ -661,7 +661,7 @@ struct StreamerView: View {
     var body: some View {
         GeometryReader { proxy in
             ZStack {
-                Color.black
+                (scumHudStore.isCapturingUsbScreenshot ? Color.clear : Color.black)
                     .ignoresSafeArea()
 
                 NativeStreamVideoView(
@@ -721,10 +721,9 @@ struct StreamerView: View {
                 )
 
                 VStack {
-                    // Three stats positions, so the HUD can be moved off whichever corner the
-                    // current game already uses. Auto-hide during SCUM Inventory/Loot so VICINITY/Shirt/HANDS stay 100% uncovered!
-                    let hideTopChromeForScumLoot = scumHudStore.isActiveOverlay
-                        && scumHudStore.isInventoryMouseMode
+                    // Hide cluttered default OpenNOW top buttons/stats in SCUM Clean Touch Mode (toggleable inside ☰ menu)
+                    let hideTopChromeForScum = scumHudStore.isActiveOverlay
+                        && (scumHudStore.isInventoryMouseMode || (scumHudStore.settings.cleanMinimalHud && !scumHudStore.showStreamSystemChrome))
                         && !scumHudStore.isEditingLayout
                     let hwLeft = max(proxy.safeAreaInsets.leading, scumHudStore.hardwareSafeInsets.left)
                     let hwRight = max(proxy.safeAreaInsets.trailing, scumHudStore.hardwareSafeInsets.right)
@@ -732,7 +731,7 @@ struct StreamerView: View {
                     HStack(alignment: .top, spacing: 10) {
                         let statsPosition = coordinator.streamerPreferences.statsPosition
 
-                        if !streamChromeHidden && !hideTopChromeForScumLoot {
+                        if !streamChromeHidden && !hideTopChromeForScum {
                             if coordinator.showStatsOverlay, statsPosition == .left {
                                 streamStatsPill
                             }
@@ -839,12 +838,31 @@ struct StreamerView: View {
                 coordinator.start(viewportSize: proxy.size)
                 coordinator.bindScumVisionSensors(
                     lockpickSensor: scumHudStore.lockpickVisionSensor,
-                    inventoryWatcher: scumHudStore.inventoryWatcher
+                    inventoryWatcher: scumHudStore.inventoryWatcher,
+                    frameSampler: scumHudStore.liveFrameSampler
                 )
                 scumHudStore.livePingMsProvider = { [weak coordinator] in
                     coordinator?.currentPingMs ?? 120
                 }
-                scumHudStore.configureForSession(gameTitle: coordinator.gameTitle, inputBridge: coordinator.inputBridge)
+                scumHudStore.onOpenStreamMenu = { [weak coordinator] in
+                    coordinator?.setControlsPanelVisible(true)
+                }
+                scumHudStore.liveStreamInfoProvider = { [weak coordinator] in
+                    guard let coordinator else { return [:] }
+                    let g = coordinator.currentTouchGeometry()
+                    return [
+                        "streamWidth": g.streamSize.width,
+                        "streamHeight": g.streamSize.height,
+                        "stretchToFill": g.stretchToFill,
+                        "gameTitle": coordinator.gameTitle
+                    ]
+                }
+                scumHudStore.configureForSession(
+                    gameTitle: coordinator.gameTitle,
+                    inputBridge: coordinator.inputBridge,
+                    touchProvisioned: coordinator.isNativeTouchSessionProvisioned
+                )
+                scumHudStore.startLiveUsbBridge()
                 if scumHudStore.isEnabled
                     && scumHudStore.settings.notchSafeFullScreen
                     && !coordinator.streamerPreferences.stretchStreamToFill {
@@ -864,6 +882,7 @@ struct StreamerView: View {
                 streamControlsRevealed = false
             }
             .onDisappear {
+                scumHudStore.stopLiveUsbBridge()
                 scumHudStore.releaseAllInputs()
                 coordinator.handleViewDisappear(scenePhase: scenePhase)
             }
@@ -3353,13 +3372,19 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
         statsSnapshot.pingMs
     }
 
+    var isNativeTouchSessionProvisioned: Bool {
+        session.touchProvisioned == true
+    }
+
     func bindScumVisionSensors(
         lockpickSensor: ScumLockpickVisionSensor,
-        inventoryWatcher: ScumPostInteractInventoryWatcher
+        inventoryWatcher: ScumPostInteractInventoryWatcher,
+        frameSampler: ScumLiveFrameSampler? = nil
     ) {
-        videoSink.onLockpickPixelBuffer = { [weak lockpickSensor, weak inventoryWatcher] pixelBuffer in
+        videoSink.onLockpickPixelBuffer = { [weak lockpickSensor, weak inventoryWatcher, weak frameSampler] pixelBuffer in
             lockpickSensor?.ingestPixelBuffer(pixelBuffer)
             inventoryWatcher?.ingestPixelBuffer(pixelBuffer)
+            frameSampler?.ingest(pixelBuffer)
         }
     }
 

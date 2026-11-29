@@ -211,22 +211,23 @@ final class NativeStreamInputEncoder {
     }
 
     /// Encodes a capture-verified Geronimo/NVST RI type-5 absolute pointer move (`0x0800` flag).
-    /// Maps `(x / viewportWidth, y / viewportHeight)` directly onto the host's absolute desktop
-    /// space without Windows Enhance Pointer Precision (EPP) acceleration drift.
+    /// Body is 10 bytes (`[x][y][0x0800][vw][vh]` BE) + 4 zero bytes + 8-byte BE timestamp = 26 bytes,
+    /// wrapped in `wrapSingle` (`0x22`) to match `NvstRemoteInput.absoluteMouseMove` byte-for-byte.
     func encodeAbsoluteMouseMove(x: Int, y: Int, viewportWidth: Int, viewportHeight: Int) -> Data {
         let vw = UInt16(min(max(viewportWidth, 1), Int(UInt16.max)))
         let vh = UInt16(min(max(viewportHeight, 1), Int(UInt16.max)))
         let cx = UInt16(min(max(x, 0), Int(vw) - 1))
         let cy = UInt16(min(max(y, 0), Int(vh) - 1))
-        var bytes = [UInt8](repeating: 0, count: 22)
+        var bytes = [UInt8](repeating: 0, count: 26)
         Self.writeUInt32LE(EventType.mouseAbsolute, to: &bytes, at: 0)
         Self.writeUInt16BE(cx, to: &bytes, at: 4)
         Self.writeUInt16BE(cy, to: &bytes, at: 6)
         Self.writeUInt16BE(0x0800, to: &bytes, at: 8)
         Self.writeUInt16BE(vw, to: &bytes, at: 10)
         Self.writeUInt16BE(vh, to: &bytes, at: 12)
-        Self.writeUInt64BE(Self.timestampUs(), to: &bytes, at: 14)
-        return wrapMouseMove(Data(bytes))
+        Self.writeUInt32BE(0, to: &bytes, at: 14)
+        Self.writeUInt64BE(Self.timestampUs(), to: &bytes, at: 18)
+        return wrapSingle(Data(bytes))
     }
 
     func encodeMouseButton(button: Int, pressed: Bool) -> Data {

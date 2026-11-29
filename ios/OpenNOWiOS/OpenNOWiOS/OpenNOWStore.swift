@@ -4448,8 +4448,11 @@ actor GFNAPIClient {
         let baseSource = streamingBaseUrl ?? session.provider.streamingServiceUrl
         let base = baseSource.hasSuffix("/") ? String(baseSource.dropLast()) : baseSource
         let physicalInputConnected = NativeStreamPhysicalInput.keyboardOrMouseConnected
-        let deviceProfile = StreamDeviceProfile.resolve(game: game, settings: settings,
+        let resolvedProfile = StreamDeviceProfile.resolve(game: game, settings: settings,
             keyboardMouseConnected: physicalInputConnected)
+        let deviceProfile: StreamDeviceProfile = (game.title.localizedCaseInsensitiveContains("scum") && resolvedProfile == .desktop)
+            ? .desktopTouch
+            : resolvedProfile
         deviceProfile.recordInputRequest(settings: settings, keyboardMouseConnected: physicalInputConnected,
             action: "create")
         let sessionQuery = URLQueryItemEncoder.encode([

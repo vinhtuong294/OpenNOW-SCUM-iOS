@@ -2,8 +2,36 @@ import SwiftUI
 import UIKit
 import CoreMotion
 import CoreVideo
+import CoreImage
+import Network
 
 #if os(iOS) && canImport(WebRTC)
+
+// MARK: - Lightweight 5Hz Frame Sampler for Live USB On-Device Playtest Verification
+
+final class ScumLiveFrameSampler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastCapturedAt: TimeInterval = 0
+    private var latestBuffer: CVPixelBuffer?
+
+    func ingest(_ pixelBuffer: CVPixelBuffer) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        guard (now - lastCapturedAt) >= 0.20 else {
+            lock.unlock()
+            return
+        }
+        lastCapturedAt = now
+        latestBuffer = pixelBuffer
+        lock.unlock()
+    }
+
+    func snapshot() -> CVPixelBuffer? {
+        lock.lock()
+        defer { lock.unlock() }
+        return latestBuffer
+    }
+}
 
 // MARK: - Real-Time 60FPS CVPixelBuffer Vision Sensor for SCUM Gold Lockpicking
 
@@ -560,6 +588,23 @@ final class ScumInputDispatcher {
             viewportWidth: Self.absoluteViewportWidth,
             viewportHeight: Self.absoluteViewportHeight
         )
+    }
+
+    func sendDigitizerTouch(phase: UInt8, slot: Int = 0, normalized: CGPoint) {
+        let nx = min(max(normalized.x, 0), 1)
+        let ny = min(max(normalized.y, 0), 1)
+        let tx = Int((nx * CGFloat(nativeTouchCoordinateMax)).rounded())
+        let ty = Int((ny * CGFloat(nativeTouchCoordinateMax)).rounded())
+        let rec = NativeTouchRecord(
+            slot: slot,
+            phase: phase,
+            x: min(max(tx, 0), nativeTouchCoordinateMax),
+            y: min(max(ty, 0), nativeTouchCoordinateMax),
+            radiusX: 180,
+            radiusY: 180,
+            timestampUs: 0
+        )
+        _ = inputBridge?.sendNativeTouch([rec])
     }
 
     func scrollWheel(notches: Int) {
@@ -1229,6 +1274,7 @@ struct ScumArkSettings: Codable, Equatable {
     var fpsSensitivity: Double = 1.65
     var mouseSensitivity: Double = 1.90
     var notchSafeFullScreen: Bool = true
+    var cleanMinimalHud: Bool = true
     var directFingerLoot: Bool = true
     var directTouchScale: Double = 1.0
     var autoLockpickMode: ScumAutoLockpickMode = .aiGoldSolver
@@ -1237,7 +1283,7 @@ struct ScumArkSettings: Codable, Equatable {
     var currentMapSector: String = "B2"
     var preferredLootNeed: ScumLootNeedCategory = .policeEarlyGuns
     var invertY: Bool = false
-    var hudOpacity: Double = 0.42
+    var hudOpacity: Double = 0.30
     var buttonScale: Double = 0.88
     var floatingLeftStick: Bool = true
     var joystickAutoSprint: Bool = true
@@ -1250,6 +1296,37 @@ struct ScumArkSettings: Codable, Equatable {
     var gyroMode: ScumGyroMode = .off
     var gyroSensitivity: Double = 1.0
     var customPositions: [String: ScumNormalizedPoint] = [:]
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fpsSensitivity = try c.decodeIfPresent(Double.self, forKey: .fpsSensitivity) ?? 1.65
+        mouseSensitivity = try c.decodeIfPresent(Double.self, forKey: .mouseSensitivity) ?? 1.90
+        notchSafeFullScreen = try c.decodeIfPresent(Bool.self, forKey: .notchSafeFullScreen) ?? true
+        cleanMinimalHud = try c.decodeIfPresent(Bool.self, forKey: .cleanMinimalHud) ?? true
+        directFingerLoot = try c.decodeIfPresent(Bool.self, forKey: .directFingerLoot) ?? true
+        directTouchScale = try c.decodeIfPresent(Double.self, forKey: .directTouchScale) ?? 1.0
+        autoLockpickMode = try c.decodeIfPresent(ScumAutoLockpickMode.self, forKey: .autoLockpickMode) ?? .aiGoldSolver
+        lockpickArcMickeys = try c.decodeIfPresent(Int.self, forKey: .lockpickArcMickeys) ?? 480
+        autoLockpickRetryLoop = try c.decodeIfPresent(Bool.self, forKey: .autoLockpickRetryLoop) ?? false
+        currentMapSector = try c.decodeIfPresent(String.self, forKey: .currentMapSector) ?? "B2"
+        preferredLootNeed = try c.decodeIfPresent(ScumLootNeedCategory.self, forKey: .preferredLootNeed) ?? .policeEarlyGuns
+        invertY = try c.decodeIfPresent(Bool.self, forKey: .invertY) ?? false
+        hudOpacity = try c.decodeIfPresent(Double.self, forKey: .hudOpacity) ?? 0.30
+        buttonScale = try c.decodeIfPresent(Double.self, forKey: .buttonScale) ?? 0.88
+        floatingLeftStick = try c.decodeIfPresent(Bool.self, forKey: .floatingLeftStick) ?? true
+        joystickAutoSprint = try c.decodeIfPresent(Bool.self, forKey: .joystickAutoSprint) ?? true
+        rightTapAttack = try c.decodeIfPresent(Bool.self, forKey: .rightTapAttack) ?? false
+        adsToggleMode = try c.decodeIfPresent(Bool.self, forKey: .adsToggleMode) ?? false
+        leanToggleMode = try c.decodeIfPresent(Bool.self, forKey: .leanToggleMode) ?? true
+        autoMouseOnTab = try c.decodeIfPresent(Bool.self, forKey: .autoMouseOnTab) ?? true
+        fullTenSlotHotbar = try c.decodeIfPresent(Bool.self, forKey: .fullTenSlotHotbar) ?? false
+        showSecondaryLeftButtons = try c.decodeIfPresent(Bool.self, forKey: .showSecondaryLeftButtons) ?? false
+        gyroMode = try c.decodeIfPresent(ScumGyroMode.self, forKey: .gyroMode) ?? .off
+        gyroSensitivity = try c.decodeIfPresent(Double.self, forKey: .gyroSensitivity) ?? 1.0
+        customPositions = try c.decodeIfPresent([String: ScumNormalizedPoint].self, forKey: .customPositions) ?? [:]
+    }
 
     func position(for id: ScumHudButtonID) -> ScumNormalizedPoint {
         customPositions[id.rawValue] ?? id.defaultPosition
@@ -1270,7 +1347,7 @@ enum ScumOverlayMode: Equatable {
 
 @MainActor
 final class ScumArkHudStore: ObservableObject {
-    private static let settingsKey = "opennow.scum.arkhud.settings.v4"
+    private static let settingsKey = "opennow.scum.arkhud.settings.v5"
 
     @Published var isEnabled: Bool = false
     @Published var overlayMode: ScumOverlayMode = .fps
@@ -1283,6 +1360,8 @@ final class ScumArkHudStore: ObservableObject {
     @Published var headingCalibrated: Bool = false
     @Published var showHeadingSyncBar: Bool = false
     @Published var postInteractLootPromptVisible: Bool = false
+    @Published var showStreamSystemChrome: Bool = false
+    @Published var isCapturingUsbScreenshot: Bool = false
     @Published var isEditingLayout: Bool = false
     @Published var showExtraDrawer: Bool = false
     @Published var showChatSheet: Bool = false
@@ -1314,6 +1393,12 @@ final class ScumArkHudStore: ObservableObject {
     let dispatcher = ScumInputDispatcher()
     let lockpickVisionSensor = ScumLockpickVisionSensor()
     let inventoryWatcher = ScumPostInteractInventoryWatcher()
+    let liveFrameSampler = ScumLiveFrameSampler()
+    weak var liveCanvas: ScumArkTouchCanvasView?
+    var sessionTouchProvisioned: Bool = false
+    var onOpenStreamMenu: (() -> Void)?
+    var liveStreamInfoProvider: (() -> [String: Any]) = { [:] }
+    private var liveUsbServer: ScumLiveUsbPlaytestServer?
     var livePingMsProvider: (() -> Int) = { 120 }
     private var autoLockpickTask: Task<Void, Never>?
     private var toastWorkItem: DispatchWorkItem?
@@ -1439,15 +1524,28 @@ final class ScumArkHudStore: ObservableObject {
         dispatcher.moveMouse(dx: delta.x, dy: delta.y)
     }
 
-    func configureForSession(gameTitle: String, inputBridge: NativeStreamInputBridge) {
+    func configureForSession(gameTitle: String, inputBridge: NativeStreamInputBridge, touchProvisioned: Bool = false) {
         dispatcher.inputBridge = inputBridge
+        sessionTouchProvisioned = touchProvisioned
         if configuredSessionGame != gameTitle {
             configuredSessionGame = gameTitle
             if gameTitle.localizedCaseInsensitiveContains("scum") {
                 isEnabled = true
-                showToast("SCUM ARK HUD đã bật")
+                showToast("✋ Chế độ Chạm Tay Gọn Nhẹ SCUM đã bật")
             }
         }
+    }
+
+    func startLiveUsbBridge() {
+        guard liveUsbServer == nil else { return }
+        let server = ScumLiveUsbPlaytestServer(store: self)
+        server.start()
+        liveUsbServer = server
+    }
+
+    func stopLiveUsbBridge() {
+        liveUsbServer?.stop()
+        liveUsbServer = nil
     }
 
     private func dismissFloatingModalsForModeSwitch() {
@@ -2338,10 +2436,12 @@ private struct ScumArkTouchSurfaceRepresentable: UIViewRepresentable {
             bottom: safeInsets.bottom,
             right: safeInsets.trailing
         )
+        store.liveCanvas = view
         return view
     }
 
     func updateUIView(_ uiView: ScumArkTouchCanvasView, context: Context) {
+        store.liveCanvas = uiView
         uiView.geometryProvider = touchGeometryProvider
         uiView.hostSafeAreaInsets = UIEdgeInsets(
             top: safeInsets.top,
@@ -2576,6 +2676,10 @@ final class ScumArkTouchCanvasView: UIView {
     private var currentJoystickPaceGear: Int = 0 // 0=idle, 1=walk, 2=jog, 3=maxSprint (SCUM Scroll-Wheel Pace)
     private var tabRadialWorkItem: DispatchWorkItem?
     private var tabRadialHeld = false
+    private var crouchProneWorkItem: DispatchWorkItem?
+    private var crouchProneTriggered = false
+    private var reloadCheckWorkItem: DispatchWorkItem?
+    private var reloadCheckTriggered = false
 
     // Inventory Mode: Trackpad & Direct 1:1 Finger Drag-and-Drop tracking
     private var trackpadTouches: [UITouch] = []
@@ -3022,9 +3126,14 @@ final class ScumArkTouchCanvasView: UIView {
 
         // Position FPS buttons inside safe area so flipping Landscape-Left <-> Landscape-Right
         // never lets the Dynamic Island or Notch cover edge buttons.
+        // In Pure Hand-Touch Clean Mode, hide clutter buttons so 90%+ of screen stays open!
+        let minimalClean = store.settings.cleanMinimalHud && !store.settings.showSecondaryLeftButtons && !editing
+        let essentialRightPads: Set<ScumHudButtonID> = [.fireRight, .interact, .ads, .jump, .crouch, .reload]
+
         for (id, node) in buttonNodes {
             let hiddenBySecondary = !store.settings.showSecondaryLeftButtons && (id == .slowWalk || id == .freeLook || id == .holsterCancel)
-            node.isHidden = inInventory || driving || hiddenBySecondary
+            let hiddenByMinimal = minimalClean && !essentialRightPads.contains(id)
+            node.isHidden = inInventory || driving || hiddenBySecondary || hiddenByMinimal
             node.alpha = editing ? 0.95 : opacity
             node.isEditingMode = editing
 
@@ -3062,7 +3171,7 @@ final class ScumArkTouchCanvasView: UIView {
             node.frame = CGRect(x: cx - radius, y: cy - radius, width: diameter, height: diameter)
         }
 
-        // Position ARK-style Bottom-Center Hotbar
+        // Hide duplicate overlay hotbar boxes in Clean Touch Mode (player taps SCUM's real bottom weapon bar directly!)
         let slotCount = hotbarButtons.count
         let slotSize: CGFloat = (slotCount > 5 ? 30 : 34) * min(scale, 1.12)
         let spacing: CGFloat = slotCount > 5 ? 4 : 6
@@ -3070,7 +3179,7 @@ final class ScumArkTouchCanvasView: UIView {
         let startX = safeRect.midX - totalW / 2
         let bottomY = safeRect.maxY - slotSize - 4
         for (index, (_, slotView, label)) in hotbarButtons.enumerated() {
-            slotView.isHidden = inInventory || driving || editing
+            slotView.isHidden = inInventory || driving || editing || minimalClean
             slotView.alpha = opacity
             slotView.frame = CGRect(
                 x: startX + CGFloat(index) * (slotSize + spacing),
@@ -3081,7 +3190,7 @@ final class ScumArkTouchCanvasView: UIView {
             label.frame = slotView.bounds
         }
 
-        // Position Floating/Fixed Left Movement Stick inside safe area
+        // Hide idle Left Movement Stick ring in Clean Touch Mode (appears smoothly under thumb when touched!)
         let ringSize: CGFloat = 114 * scale
         let knobSize: CGFloat = 46 * scale
         if !stickActive {
@@ -3092,14 +3201,19 @@ final class ScumArkTouchCanvasView: UIView {
             stickKnob.layer.cornerRadius = knobSize / 2
             stickBaseRing.isHidden = inInventory || driving || editing
             stickKnob.isHidden = inInventory || driving || editing
-            stickBaseRing.alpha = store.settings.floatingLeftStick ? opacity * 0.42 : opacity * 0.85
-            stickKnob.alpha = store.settings.floatingLeftStick ? opacity * 0.45 : opacity * 0.90
+            if minimalClean && store.settings.floatingLeftStick {
+                stickBaseRing.alpha = 0
+                stickKnob.alpha = 0
+            } else {
+                stickBaseRing.alpha = store.settings.floatingLeftStick ? opacity * 0.42 : opacity * 0.85
+                stickKnob.alpha = store.settings.floatingLeftStick ? opacity * 0.45 : opacity * 0.90
+            }
             stickLockPill.isHidden = true
         } else {
             stickBaseRing.isHidden = inInventory || driving
             stickKnob.isHidden = inInventory || driving
-            stickBaseRing.alpha = min(1.0, opacity + 0.15)
-            stickKnob.alpha = 1.0
+            stickBaseRing.alpha = min(0.85, opacity + 0.15)
+            stickKnob.alpha = 0.90
         }
     }
 
@@ -3131,6 +3245,38 @@ final class ScumArkTouchCanvasView: UIView {
             guard !view.isHidden else { continue }
             if view.frame.insetBy(dx: -3, dy: -3).contains(point) {
                 return (key, view)
+            }
+        }
+        return nil
+    }
+
+    /// Direct Hand-Touch Hit-Testing on SCUM's Native Bottom UI (`[HANDS][1..0]` Weapon Bar & `❤️` Vitals Circles)
+    func hitScumNativeBottomHudZone(at point: CGPoint) -> (() -> Void)? {
+        let norm = normalizedVideoPoint(for: point)
+        // 1. Bottom-Left SCUM Vitals Circles (❤️ HP / 🏃 STA / 🍖 / 💧) -> Open Medical (Shift+Q)
+        if norm.y >= 0.85 && norm.x >= 0.005 && norm.x <= 0.172 {
+            return { [weak self] in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self?.store.triggerHealthOverlay()
+            }
+        }
+        // 2. Bottom-Center SCUM Quick-Access Weapon Bar ([HANDS] [1] [2] [3] [4] [5] [6] [7] [8] [9] [0])
+        if norm.y >= 0.885 && norm.x >= 0.180 && norm.x <= 0.778 {
+            if norm.x < 0.238 {
+                return { [weak self] in
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    self?.store.dispatcher.tapKey(.h)
+                    self?.store.showToast("✋ Cất / Rút đồ trên tay (H)")
+                }
+            }
+            let slotIndex = min(9, max(0, Int(((norm.x - 0.238) / 0.054).rounded(.down))))
+            let keys = ScumPCKey.hotbarTen
+            let key = keys[slotIndex]
+            let label = slotIndex == 9 ? "0" : "\(slotIndex + 1)"
+            return { [weak self] in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                self?.store.dispatcher.tapKey(key)
+                self?.store.showToast("🔫 Ô vũ khí [\(label)]")
             }
         }
         return nil
@@ -3235,11 +3381,15 @@ final class ScumArkTouchCanvasView: UIView {
                 continue
             }
 
-            // 2. Check bottom ARK-style hotbar slots
+            // 2. Check bottom ARK-style hotbar slots (or direct hand tap on SCUM's native bottom weapon/vitals bar!)
             if let (key, slotView) = hitHotbar(at: pt) {
                 roles[tid] = .hotbarSlot(key: key)
                 slotView.backgroundColor = UIColor.systemGreen.withAlphaComponent(0.5)
                 store.dispatcher.tapKey(key)
+                continue
+            }
+            if store.settings.cleanMinimalHud, let nativeHudAction = hitScumNativeBottomHudZone(at: pt) {
+                nativeHudAction()
                 continue
             }
 
@@ -3318,7 +3468,7 @@ final class ScumArkTouchCanvasView: UIView {
                 roles[tid] = .look(lastPoint: pt, startPoint: startPt, startTime: startTime, moved: moved)
 
             case .button(let id, let lastPt):
-                if id.allowsDragAim {
+                if id.allowsDragAim || id == .interact {
                     let dx = (pt.x - lastPt.x) * fpsSens
                     let dy = (pt.y - lastPt.y) * fpsSens * ySign
                     store.dispatcher.moveMouse(dx: dx, dy: dy)
@@ -3590,11 +3740,39 @@ final class ScumArkTouchCanvasView: UIView {
         case .interact:
             store.dispatcher.pressKey(.f)
         case .reload:
+            reloadCheckWorkItem?.cancel()
+            reloadCheckTriggered = false
             store.dispatcher.pressKey(.r)
+            if store.settings.cleanMinimalHud {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.reloadCheckTriggered = true
+                    self.store.dispatcher.releaseKey(.r)
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    self.store.dispatcher.tapCombo(modifier: .shift, key: .r)
+                    self.store.showToast("🔍 Kiểm tra đạn (Shift+R)")
+                }
+                reloadCheckWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: work)
+            }
         case .jump:
             store.dispatcher.pressKey(.space)
         case .crouch:
-            store.dispatcher.tapKey(.c)
+            crouchProneWorkItem?.cancel()
+            crouchProneTriggered = false
+            if store.settings.cleanMinimalHud {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.crouchProneTriggered = true
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    self.store.dispatcher.tapKey(.z)
+                    self.store.showToast("🧎 Nằm sát đất (Z)")
+                }
+                crouchProneWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
+            } else {
+                store.dispatcher.tapKey(.c)
+            }
         case .prone:
             store.dispatcher.tapKey(.z)
         case .inventoryTab:
@@ -3654,7 +3832,19 @@ final class ScumArkTouchCanvasView: UIView {
             store.dispatcher.releaseKey(.f)
             store.armPostInteractContainerHelper()
         case .reload:
-            store.dispatcher.releaseKey(.r)
+            reloadCheckWorkItem?.cancel()
+            reloadCheckWorkItem = nil
+            if !reloadCheckTriggered {
+                store.dispatcher.releaseKey(.r)
+            }
+            reloadCheckTriggered = false
+        case .crouch:
+            crouchProneWorkItem?.cancel()
+            crouchProneWorkItem = nil
+            if store.settings.cleanMinimalHud && !crouchProneTriggered {
+                store.dispatcher.tapKey(.c)
+            }
+            crouchProneTriggered = false
         case .jump:
             store.dispatcher.releaseKey(.space)
         case .inventoryTab:
@@ -3793,6 +3983,9 @@ final class ScumArkTouchCanvasView: UIView {
             directAckedPixel = (sx, sy)
             directLatestTargetPixel = (sx, sy)
         }
+        if store.sessionTouchProvisioned {
+            store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.down, slot: 0, normalized: normPt)
+        }
 
         updateDirectTouchRing(at: pt, grabbing: store.dragLockActive)
         directRightClickTriggered = false
@@ -3880,6 +4073,9 @@ final class ScumArkTouchCanvasView: UIView {
             directHoldRightClickWorkItem = nil
 
             let targetNorm = normalizedVideoPoint(for: pt)
+            if store.sessionTouchProvisioned {
+                store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.move, slot: 0, normalized: targetNorm)
+            }
             let targetStream = streamPixel(for: pt)
             let targetX = Int(targetStream.x.rounded())
             let targetY = Int(targetStream.y.rounded())
@@ -3976,6 +4172,14 @@ final class ScumArkTouchCanvasView: UIView {
             trackpadTouches.removeAll { $0 === touch }
             if trackpadTouches.isEmpty {
                 directTouchRing.isHidden = true
+            }
+            if store.sessionTouchProvisioned {
+                let liftNorm = normalizedVideoPoint(for: touch.location(in: self))
+                store.dispatcher.sendDigitizerTouch(
+                    phase: cancelled ? NativeTouchPhase.cancel : NativeTouchPhase.up,
+                    slot: 0,
+                    normalized: liftNorm
+                )
             }
 
             if tid == directDragTouchId && directDragActive {
@@ -4190,8 +4394,9 @@ struct ScumArkTouchHUDLayer: View {
                 let effLeading = max(proxy.safeAreaInsets.leading, store.hardwareSafeInsets.left)
                 let effTrailing = max(proxy.safeAreaInsets.trailing, store.hardwareSafeInsets.right)
                 let notchCenterShift = (effLeading - effTrailing) / 2
-                let topOffsetX = store.isInventoryMouseMode ? notchCenterShift : topBarHorizontalOffset(for: proxy)
-                let topRowY: CGFloat = (statsOverlayVisible && statsPosition == .center) ? 62 : 24
+                let cleanCenteredTop = store.settings.cleanMinimalHud && !store.showStreamSystemChrome
+                let topOffsetX = (store.isInventoryMouseMode || cleanCenteredTop) ? notchCenterShift : topBarHorizontalOffset(for: proxy)
+                let topRowY: CGFloat = cleanCenteredTop ? 8 : ((statsOverlayVisible && statsPosition == .center) ? 62 : 24)
 
                 ZStack {
                     // 1. High-frequency UIKit Multi-Touch Canvas (receives true safeAreaInsets & live stream geometry)
@@ -4580,132 +4785,217 @@ struct ScumArkTouchHUDLayer: View {
                     store.closeOverlayWithKey(.escape)
                 }
             case .fps:
-                hudPill(title: compact ? "" : "Máu", icon: "heart.text.square", tint: .pink) {
-                    store.triggerHealthOverlay()
-                }
-                hudPill(
-                    title: compact ? "" : "Loot",
-                    icon: "dot.radiowaves.left.and.right",
-                    tint: .green,
-                    highlighted: store.showLootRadarSheet || store.pinnedLootWaypoint != nil,
-                    emphasized: true
-                ) {
-                    store.openLootRadar()
-                }
-                hudPill(
-                    title: compact ? "" : "Cậy",
-                    icon: "lock.open.fill",
-                    tint: .yellow,
-                    highlighted: store.showLockpickPanel || store.autoLockpickRunning
-                ) {
-                    store.toggleLockpickPanel()
-                }
-                hudPill(
-                    title: store.isDrivingMode ? (compact ? "Lái" : "Đang lái") : (compact ? "" : "Xe"),
-                    icon: "car.fill",
-                    tint: .mint,
-                    highlighted: store.isDrivingMode
-                ) {
-                    store.toggleDrivingMode()
-                }
-                hudPill(title: compact ? "" : "Map", icon: "map", tint: .white) {
-                    store.triggerMapToggle()
-                }
-                hudPill(title: "", icon: "cursorarrow", tint: .white) {
-                    store.toggleInventoryMouseMode(manual: true)
-                }
-                hudPill(title: "", icon: "keyboard", tint: .white) {
-                    if store.showLockpickPanel || store.autoLockpickRunning {
-                        store.stopAutoLockpick()
-                        store.showLockpickPanel = false
-                    }
-                    store.showLootRadarSheet = false
-                    store.showExtraDrawer = false
-                    store.releaseAllInputs()
-                    store.showChatSheet = true
-                    store.refreshGyroState()
-                }
-                hudPill(title: "", icon: store.showExtraDrawer ? "chevron.up" : "ellipsis", tint: .white, highlighted: store.showExtraDrawer) {
-                    store.showExtraDrawer.toggle()
-                }
-                hudPill(title: "", icon: "gearshape", tint: .white, highlighted: store.isEditingLayout) {
-                    if store.showLockpickPanel || store.autoLockpickRunning {
-                        store.stopAutoLockpick()
-                        store.showLockpickPanel = false
-                    }
-                    store.showLootRadarSheet = false
-                    store.showExtraDrawer = false
-                    store.releaseAllInputs()
-                    store.showSettingsSheet = true
-                    store.refreshGyroState()
+                if store.settings.cleanMinimalHud {
+                    fpsMinimalTouchPills
+                } else {
+                    fpsFullClassicPills(compact: compact)
                 }
             }
         }
         .padding(.horizontal, compact ? 4.5 : 5.5)
-        .padding(.vertical, 3.5)
-        .background(Color.black.opacity(0.42), in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 0.8))
+        .padding(.vertical, 3)
+        .background(Color.black.opacity(store.settings.cleanMinimalHud ? 0.30 : 0.42), in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 0.8))
+    }
+
+    @ViewBuilder
+    private var fpsMinimalTouchPills: some View {
+        hudPill(title: "Túi", icon: "backpack.fill", tint: .orange, emphasized: true) {
+            store.triggerInventoryTab()
+        }
+        hudPill(
+            title: "Loot",
+            icon: "dot.radiowaves.left.and.right",
+            tint: .green,
+            highlighted: store.showLootRadarSheet || store.pinnedLootWaypoint != nil,
+            emphasized: true
+        ) {
+            store.openLootRadar()
+        }
+        hudPill(
+            title: "Cậy",
+            icon: "lock.open.fill",
+            tint: .yellow,
+            highlighted: store.showLockpickPanel || store.autoLockpickRunning
+        ) {
+            store.toggleLockpickPanel()
+        }
+        if store.isDrivingMode {
+            hudPill(title: "Xuống Xe", icon: "car.fill", tint: .mint, highlighted: true) {
+                store.toggleDrivingMode()
+            }
+        }
+        hudPill(
+            title: "",
+            icon: store.showExtraDrawer ? "xmark" : "line.3.horizontal",
+            tint: .white,
+            highlighted: store.showExtraDrawer
+        ) {
+            store.showExtraDrawer.toggle()
+        }
+    }
+
+    @ViewBuilder
+    private func fpsFullClassicPills(compact: Bool) -> some View {
+        hudPill(title: compact ? "" : "Máu", icon: "heart.text.square", tint: .pink) {
+            store.triggerHealthOverlay()
+        }
+        hudPill(
+            title: compact ? "" : "Loot",
+            icon: "dot.radiowaves.left.and.right",
+            tint: .green,
+            highlighted: store.showLootRadarSheet || store.pinnedLootWaypoint != nil,
+            emphasized: true
+        ) {
+            store.openLootRadar()
+        }
+        hudPill(
+            title: compact ? "" : "Cậy",
+            icon: "lock.open.fill",
+            tint: .yellow,
+            highlighted: store.showLockpickPanel || store.autoLockpickRunning
+        ) {
+            store.toggleLockpickPanel()
+        }
+        hudPill(
+            title: store.isDrivingMode ? (compact ? "Lái" : "Đang lái") : (compact ? "" : "Xe"),
+            icon: "car.fill",
+            tint: .mint,
+            highlighted: store.isDrivingMode
+        ) {
+            store.toggleDrivingMode()
+        }
+        hudPill(title: compact ? "" : "Map", icon: "map", tint: .white) {
+            store.triggerMapToggle()
+        }
+        hudPill(title: "", icon: "cursorarrow", tint: .white) {
+            store.toggleInventoryMouseMode(manual: true)
+        }
+        hudPill(title: "", icon: "keyboard", tint: .white) {
+            openChatFromBar()
+        }
+        hudPill(title: "", icon: store.showExtraDrawer ? "chevron.up" : "ellipsis", tint: .white, highlighted: store.showExtraDrawer) {
+            store.showExtraDrawer.toggle()
+        }
+        hudPill(title: "", icon: "gearshape", tint: .white, highlighted: store.isEditingLayout) {
+            openSettingsFromBar()
+        }
+    }
+
+    private func openChatFromBar() {
+        if store.showLockpickPanel || store.autoLockpickRunning {
+            store.stopAutoLockpick()
+            store.showLockpickPanel = false
+        }
+        store.showLootRadarSheet = false
+        store.showExtraDrawer = false
+        store.releaseAllInputs()
+        store.showChatSheet = true
+        store.refreshGyroState()
+    }
+
+    private func openSettingsFromBar() {
+        if store.showLockpickPanel || store.autoLockpickRunning {
+            store.stopAutoLockpick()
+            store.showLockpickPanel = false
+        }
+        store.showLootRadarSheet = false
+        store.showExtraDrawer = false
+        store.releaseAllInputs()
+        store.showSettingsSheet = true
+        store.refreshGyroState()
     }
 
     private var extraKeysDrawer: some View {
         VStack(spacing: 6) {
-            HStack(spacing: 6) {
-                extraKeyChip(store.micActive ? "Mic BẬT" : "Mic", sub: "B", tint: store.micActive ? .green : .white) {
-                    store.toggleMic()
-                    store.showExtraDrawer = false
-                }
-                extraKeyChip("Máu/Chữa", sub: "⇧Q", tint: .pink) {
-                    store.showExtraDrawer = false
-                    store.triggerHealthOverlay()
-                }
-                extraKeyChip("Check đạn", sub: "⇧R", tint: .cyan) {
-                    store.dispatcher.tapCombo(modifier: .shift, key: .r)
-                    store.showToast("Kiểm tra đạn (Shift+R)")
-                    store.showExtraDrawer = false
-                }
-                extraKeyChip("Thông kẹt", sub: "⌃R", tint: .orange) {
-                    store.dispatcher.tapCombo(modifier: .ctrl, key: .r)
-                    store.showToast("Thông kẹt đạn (Ctrl+R)")
-                    store.showExtraDrawer = false
-                }
-                extraKeyChip("Đèn/Laser", sub: "H", tint: .yellow) {
-                    store.dispatcher.tapKey(.h)
-                    store.showExtraDrawer = false
-                }
-                extraKeyChip("Kính đêm", sub: "N", tint: .green) {
-                    store.dispatcher.tapKey(.n)
-                    store.showExtraDrawer = false
-                }
-            }
+            extraDrawerPrimaryRow
+            extraDrawerSecondaryRow
+            extraDrawerSystemRow
+        }
+        .padding(8)
+        .background(Color.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.20), lineWidth: 0.8))
+    }
 
-            HStack(spacing: 6) {
-                extraKeyChip("Ném/Thả", sub: "G", tint: .red) {
-                    store.dispatcher.tapKey(.g)
-                    store.showExtraDrawer = false
-                }
-                extraKeyChip("Đèn xe", sub: "L", tint: .mint) {
-                    store.dispatcher.tapKey(.l)
-                    store.showExtraDrawer = false
-                }
-                extraKeyChip("Zero+", sub: "PgUp", tint: .white) {
-                    store.dispatcher.tapKey(.pageUp)
-                }
-                extraKeyChip("Zero-", sub: "PgDn", tint: .white) {
-                    store.dispatcher.tapKey(.pageDown)
-                }
-                extraKeyChip("Nối mạng", sub: "Hạ Ping", tint: .green) {
-                    store.showExtraDrawer = false
-                    onReconnectDirect?()
-                }
-                extraKeyChip("Menu", sub: "Esc", tint: .gray) {
-                    store.showExtraDrawer = false
-                    store.dispatcher.tapKey(.escape)
-                }
+    private var extraDrawerPrimaryRow: some View {
+        HStack(spacing: 5) {
+            extraKeyChip(store.isDrivingMode ? "🏃 Đi bộ" : "🚗 Lái xe", sub: "", tint: .mint) {
+                store.showExtraDrawer = false
+                store.toggleDrivingMode()
+            }
+            extraKeyChip("🗺 Bản đồ", sub: "M", tint: .cyan) {
+                store.showExtraDrawer = false
+                store.triggerMapToggle(ignoreDebounce: true)
+            }
+            extraKeyChip("💊 Máu", sub: "⇧Q", tint: .pink) {
+                store.showExtraDrawer = false
+                store.triggerHealthOverlay(ignoreDebounce: true)
+            }
+            extraKeyChip("💬 Chat", sub: "Việt→Anh", tint: .green) {
+                openChatFromBar()
+            }
+            extraKeyChip("👁 1P/3P", sub: "Góc nhìn", tint: .yellow) {
+                store.dispatcher.tapKey(.enter)
+                store.showExtraDrawer = false
+            }
+            extraKeyChip("⚔️ Thủ thế", sub: "V", tint: .orange) {
+                store.dispatcher.tapKey(.v)
+                store.showExtraDrawer = false
             }
         }
-        .padding(7)
-        .background(Color.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 0.8))
+    }
+
+    private var extraDrawerSecondaryRow: some View {
+        HStack(spacing: 5) {
+            extraKeyChip(store.micActive ? "🎙 Mic BẬT" : "🎙 Mic", sub: "B", tint: store.micActive ? .green : .white) {
+                store.toggleMic()
+                store.showExtraDrawer = false
+            }
+            extraKeyChip("🔍 Đạn", sub: "⇧R", tint: .cyan) {
+                store.dispatcher.tapCombo(modifier: .shift, key: .r)
+                store.showExtraDrawer = false
+            }
+            extraKeyChip("🔧 Kẹt đạn", sub: "⌃R", tint: .orange) {
+                store.dispatcher.tapCombo(modifier: .ctrl, key: .r)
+                store.showExtraDrawer = false
+            }
+            extraKeyChip("🔦 Đèn/Cất", sub: "H", tint: .yellow) {
+                store.dispatcher.tapKey(.h)
+                store.showExtraDrawer = false
+            }
+            extraKeyChip("🥽 Đêm", sub: "N", tint: .green) {
+                store.dispatcher.tapKey(.n)
+                store.showExtraDrawer = false
+            }
+            extraKeyChip("✋ Thả đồ", sub: "G", tint: .red) {
+                store.dispatcher.tapKey(.g)
+                store.showExtraDrawer = false
+            }
+        }
+    }
+
+    private var extraDrawerSystemRow: some View {
+        HStack(spacing: 5) {
+            extraKeyChip(store.showStreamSystemChrome ? "Ẩn FPS/Ping" : "📊 FPS/Ping", sub: "", tint: .cyan) {
+                store.showStreamSystemChrome.toggle()
+                store.showExtraDrawer = false
+            }
+            extraKeyChip("⚙️ Cài đặt", sub: "HUD", tint: .green) {
+                openSettingsFromBar()
+            }
+            extraKeyChip("🎛 Stream", sub: "Thoát/Độ nét", tint: .orange) {
+                store.showExtraDrawer = false
+                store.onOpenStreamMenu?()
+            }
+            extraKeyChip("⚡ Hạ Ping", sub: "Nối lại", tint: .mint) {
+                store.showExtraDrawer = false
+                onReconnectDirect?()
+            }
+            extraKeyChip("Esc", sub: "Menu Game", tint: .gray) {
+                store.showExtraDrawer = false
+                store.dispatcher.tapKey(.escape)
+            }
+        }
     }
 
     @ViewBuilder
@@ -5972,6 +6262,7 @@ private struct ScumHudSettingsOverlay: View {
                             .buttonStyle(.plain)
                         }
 
+                        Toggle("✨ Giao diện Chạm Tay Tối Giản (Ẩn nút che màn hình)", isOn: $store.settings.cleanMinimalHud)
                         Toggle("📱 Full màn hình chừa Tai Thỏ (Chuẩn iPhone 12 Pro)", isOn: $store.settings.notchSafeFullScreen)
 
                         if let onToggleStretchToFill {
@@ -6116,6 +6407,351 @@ private final class ScumHoldTouchView: UIView {
             self.activeTouch = nil
             onStateChanged(false)
         }
+    }
+}
+
+// MARK: - Live USB Loopback Playtest Server (127.0.0.1:48921 via usbmuxd)
+// Allows real-time on-phone composite screenshot inspection & live touch playtesting over USB!
+
+@MainActor
+final class ScumLiveUsbPlaytestServer {
+    private weak var store: ScumArkHudStore?
+    private var listener: NWListener?
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    init(store: ScumArkHudStore) {
+        self.store = store
+    }
+
+    func start() {
+        guard listener == nil else { return }
+        let params = NWParameters.tcp
+        params.allowLocalEndpointReuse = true
+        guard let port = NWEndpoint.Port(rawValue: 48921),
+              let nw = try? NWListener(using: params, on: port) else { return }
+        nw.newConnectionHandler = { [weak self] conn in
+            Task { @MainActor [weak self] in
+                self?.accept(conn)
+            }
+        }
+        nw.start(queue: .main)
+        listener = nw
+    }
+
+    func stop() {
+        listener?.cancel()
+        listener = nil
+    }
+
+    private func accept(_ conn: NWConnection) {
+        conn.start(queue: .main)
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, _, _ in
+            Task { @MainActor [weak self] in
+                guard let self, let data, let req = String(data: data, encoding: .utf8) else {
+                    conn.cancel()
+                    return
+                }
+                self.handleHTTP(req, on: conn)
+            }
+        }
+    }
+
+    private func handleHTTP(_ raw: String, on conn: NWConnection) {
+        let lines = raw.components(separatedBy: "\r\n")
+        let first = lines.first ?? ""
+        let parts = first.split(separator: " ")
+        let method = parts.count > 0 ? String(parts[0]) : "GET"
+        let path = parts.count > 1 ? String(parts[1]) : "/"
+        let bodyStr = raw.components(separatedBy: "\r\n\r\n").dropFirst().joined(separator: "\r\n\r\n")
+
+        if path.hasPrefix("/screenshot") {
+            let png = renderLiveCompositeScreenshotPNG()
+            sendResponse(conn, status: "200 OK", contentType: "image/png", body: png)
+        } else if path.hasPrefix("/state") {
+            let json = buildLiveStateJSON()
+            sendResponse(conn, status: "200 OK", contentType: "application/json", body: json)
+        } else if method == "POST" && path.hasPrefix("/action") {
+            let result = executeLiveAction(jsonBody: bodyStr)
+            sendResponse(conn, status: "200 OK", contentType: "application/json", body: result)
+        } else {
+            sendResponse(conn, status: "200 OK", contentType: "application/json", body: Data("{\"ok\":true}".utf8))
+        }
+    }
+
+    private func sendResponse(_ conn: NWConnection, status: String, contentType: String, body: Data) {
+        let header = "HTTP/1.1 \(status)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+        var packet = Data(header.utf8)
+        packet.append(body)
+        conn.send(content: packet, completion: .contentProcessed { _ in
+            conn.cancel()
+        })
+    }
+
+    private func buildLiveStateJSON() -> Data {
+        guard let store else { return Data("{}".utf8) }
+        let canvas = store.liveCanvas
+        let hw = ScumHardwareSafeArea.windowInsets(for: canvas)
+        let bounds = canvas?.bounds ?? UIScreen.main.bounds
+        let leftCut = (store.isEnabled && store.settings.notchSafeFullScreen) ? hw.left : 0
+        let rightCut = (store.isEnabled && store.settings.notchSafeFullScreen) ? hw.right : 0
+        let activeVideoRect = CGRect(
+            x: leftCut,
+            y: 0,
+            width: max(1, bounds.width - leftCut - rightCut),
+            height: bounds.height
+        )
+        var btnDict: [String: [CGFloat]] = [:]
+        if let frames = canvas?.renderedButtonFrames {
+            for (k, r) in frames {
+                btnDict[k.rawValue] = [r.minX.rounded(), r.minY.rounded(), r.width.rounded(), r.height.rounded()]
+            }
+        }
+        var payload: [String: Any] = [
+            "screenWidth": bounds.width,
+            "screenHeight": bounds.height,
+            "hardwareInsets": ["top": hw.top, "left": hw.left, "bottom": hw.bottom, "right": hw.right],
+            "activeVideoRect": [activeVideoRect.minX, activeVideoRect.minY, activeVideoRect.width, activeVideoRect.height],
+            "overlayMode": "\(store.overlayMode)",
+            "cleanMinimalHud": store.settings.cleanMinimalHud,
+            "notchSafeFullScreen": store.settings.notchSafeFullScreen,
+            "touchProvisioned": store.sessionTouchProvisioned,
+            "pingMs": store.livePingMsProvider(),
+            "headingDeg": Int(store.estimatedHeadingDeg.rounded()),
+            "headingCalibrated": store.headingCalibrated,
+            "visibleButtonCount": btnDict.count,
+            "visibleButtons": btnDict,
+            "hasDecodedVideoFrame": store.liveFrameSampler.snapshot() != nil
+        ]
+        for (k, v) in store.liveStreamInfoProvider() { payload[k] = v }
+        return (try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])) ?? Data("{}".utf8)
+    }
+
+    private func renderLiveCompositeScreenshotPNG() -> Data {
+        guard let store else { return Data() }
+        let canvas = store.liveCanvas
+        let win = canvas?.window ?? UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: { !$0.isHidden })
+        let size = win?.bounds.size ?? CGSize(width: 844, height: 390)
+        let hw = ScumHardwareSafeArea.windowInsets(for: canvas)
+        let leftCut = (store.isEnabled && store.settings.notchSafeFullScreen) ? hw.left : 0
+        let rightCut = (store.isEnabled && store.settings.notchSafeFullScreen) ? hw.right : 0
+        let activeVideoRect = CGRect(
+            x: leftCut,
+            y: 0,
+            width: max(1, size.width - leftCut - rightCut),
+            height: size.height
+        )
+
+        var videoCG: CGImage?
+        if let pb = store.liveFrameSampler.snapshot() {
+            let ci = CIImage(cvPixelBuffer: pb)
+            videoCG = ciContext.createCGImage(ci, from: ci.extent)
+        }
+
+        func findOpaqueRenderViews(in root: UIView?) -> [UIView] {
+            guard let root else { return [] }
+            var found: [UIView] = []
+            let clsName = String(describing: type(of: root))
+            if clsName.contains("NativeStreamRenderView") {
+                found.append(root)
+            }
+            for sub in root.subviews {
+                found.append(contentsOf: findOpaqueRenderViews(in: sub))
+            }
+            return found
+        }
+
+        let renderViews = findOpaqueRenderViews(in: win)
+        let savedWinBg = win?.backgroundColor
+        let rootVCView = win?.rootViewController?.view
+        let presentedVCView = win?.rootViewController?.presentedViewController?.view
+        let savedRootBg = rootVCView?.backgroundColor
+        let savedPresBg = presentedVCView?.backgroundColor
+
+        store.isCapturingUsbScreenshot = true
+        for rv in renderViews { rv.isHidden = true }
+        win?.backgroundColor = .clear
+        rootVCView?.backgroundColor = .clear
+        presentedVCView?.backgroundColor = .clear
+        defer {
+            for rv in renderViews { rv.isHidden = false }
+            win?.backgroundColor = savedWinBg
+            rootVCView?.backgroundColor = savedRootBg
+            presentedVCView?.backgroundColor = savedPresBg
+            store.isCapturingUsbScreenshot = false
+        }
+
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 2.0
+        let img = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+
+            if let videoCG {
+                UIImage(cgImage: videoCG).draw(in: activeVideoRect)
+            }
+
+            if let win {
+                win.drawHierarchy(in: CGRect(origin: .zero, size: size), afterScreenUpdates: true)
+            }
+
+            // Draw subtle 1pt cyan guide line on exact hardware Notch boundary for visual verification
+            ctx.cgContext.setStrokeColor(UIColor.systemCyan.withAlphaComponent(0.85).cgColor)
+            ctx.cgContext.setLineWidth(1.0)
+            if leftCut > 0 {
+                ctx.cgContext.move(to: CGPoint(x: leftCut, y: 0))
+                ctx.cgContext.addLine(to: CGPoint(x: leftCut, y: size.height))
+                ctx.cgContext.strokePath()
+            }
+            if rightCut > 0 {
+                let rx = size.width - rightCut
+                ctx.cgContext.move(to: CGPoint(x: rx, y: 0))
+                ctx.cgContext.addLine(to: CGPoint(x: rx, y: size.height))
+                ctx.cgContext.strokePath()
+            }
+        }
+        return img.pngData() ?? Data()
+    }
+
+    private func screenPoint(forNormalized nx: Double, ny: Double) -> CGPoint {
+        guard let store else { return .zero }
+        let canvas = store.liveCanvas
+        let size = canvas?.bounds.size ?? CGSize(width: 844, height: 390)
+        let hw = ScumHardwareSafeArea.windowInsets(for: canvas)
+        let leftCut = (store.isEnabled && store.settings.notchSafeFullScreen) ? hw.left : 0
+        let rightCut = (store.isEnabled && store.settings.notchSafeFullScreen) ? hw.right : 0
+        let activeW = max(1, size.width - leftCut - rightCut)
+        return CGPoint(x: leftCut + CGFloat(nx) * activeW, y: CGFloat(ny) * size.height)
+    }
+
+    private func executeLiveAction(jsonBody: String) -> Data {
+        guard let store,
+              let obj = (try? JSONSerialization.jsonObject(with: Data(jsonBody.utf8))) as? [String: Any],
+              let cmd = obj["cmd"] as? String else {
+            return Data("{\"ok\":false,\"err\":\"bad_json\"}".utf8)
+        }
+        let canvas = store.liveCanvas
+        let now = ProcessInfo.processInfo.systemUptime
+
+        switch cmd {
+        case "tap":
+            let pt: CGPoint
+            if let nx = obj["nx"] as? Double, let ny = obj["ny"] as? Double {
+                pt = screenPoint(forNormalized: nx, ny: ny)
+            } else {
+                pt = CGPoint(x: (obj["x"] as? Double) ?? 420, y: (obj["y"] as? Double) ?? 195)
+            }
+            if store.isInventoryMouseMode {
+                let norm = canvas?.normalizedVideoPoint(for: pt) ?? CGPoint(x: 0.5, y: 0.5)
+                if store.sessionTouchProvisioned {
+                    store.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.down, slot: 0, normalized: norm)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.045) { [weak store] in
+                        store?.dispatcher.sendDigitizerTouch(phase: NativeTouchPhase.up, slot: 0, normalized: norm)
+                    }
+                }
+                canvas?.simulateDirectFingerTap(at: pt, now: now)
+            } else if let action = canvas?.hitScumNativeBottomHudZone(at: pt) {
+                action()
+            } else {
+                store.dispatcher.tapMouse(1)
+            }
+
+        case "double_tap":
+            let pt = screenPoint(forNormalized: (obj["nx"] as? Double) ?? 0.35, ny: (obj["ny"] as? Double) ?? 0.25)
+            canvas?.simulateDirectFingerTap(at: pt, now: now)
+            canvas?.simulateDirectFingerTap(at: pt, now: now + 0.10)
+
+        case "hold_menu":
+            let nx = (obj["nx"] as? Double) ?? 0.35
+            let ny = (obj["ny"] as? Double) ?? 0.25
+            let pt = screenPoint(forNormalized: nx, ny: ny)
+            let norm = canvas?.normalizedVideoPoint(for: pt) ?? CGPoint(x: nx, y: ny)
+            let px = canvas?.streamPixel(for: pt) ?? .zero
+            store.dispatcher.anchorAndTeleportCursor(to: px, normalizedPoint: norm)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { [weak store] in
+                store?.dispatcher.tapMouse(3)
+            }
+
+        case "drag":
+            let start = screenPoint(forNormalized: (obj["fromNx"] as? Double) ?? 0.35, ny: (obj["fromNy"] as? Double) ?? 0.25)
+            let end = screenPoint(forNormalized: (obj["toNx"] as? Double) ?? 0.80, ny: (obj["toNy"] as? Double) ?? 0.22)
+            let mid = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+            canvas?.simulateDirectFingerDrag(from: start, through: [mid], to: end)
+
+        case "joystick":
+            let dx = CGFloat((obj["dx"] as? Double) ?? 0)
+            let dy = CGFloat((obj["dy"] as? Double) ?? -42)
+            let durMs = max(60, (obj["durationMs"] as? Int) ?? 900)
+            let origin = CGPoint(x: 170, y: 280)
+            canvas?.simulateJoystickDrag(origin: origin, to: CGPoint(x: origin.x + dx, y: origin.y + dy))
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(durMs) / 1000.0) { [weak canvas] in
+                canvas?.simulateJoystickRelease()
+            }
+
+        case "look":
+            let dx = CGFloat((obj["dx"] as? Double) ?? 120)
+            let dy = CGFloat((obj["dy"] as? Double) ?? 0)
+            store.dispatcher.moveMouse(dx: dx, dy: dy)
+
+        case "interact_f":
+            canvas?.simulateButtonDown(.interact)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.065) { [weak canvas] in
+                canvas?.simulateButtonUp(.interact)
+            }
+
+        case "open_tab":
+            store.triggerInventoryTab(ignoreDebounce: true)
+
+        case "close_tab":
+            if store.isInventoryMouseMode {
+                store.closeOverlayWithKey(.tab)
+            } else {
+                store.closeContainerWhileStayingInFps()
+            }
+
+        case "return_fps":
+            store.returnToFpsWithoutKey()
+
+        case "crouch":
+            store.dispatcher.tapKey(.c)
+
+        case "prone":
+            store.dispatcher.tapKey(.z)
+
+        case "jump":
+            canvas?.simulateButtonDown(.jump)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak canvas] in
+                canvas?.simulateButtonUp(.jump)
+            }
+
+        case "open_loot_radar":
+            let tab = (obj["tab"] as? Int) ?? 0
+            store.openLootRadar(tab: tab)
+
+        case "pin_nearest":
+            if let first = ScumLootIntelligenceDB.nearestPOIs(
+                fromSector: store.settings.currentMapSector,
+                category: store.settings.preferredLootNeed
+            ).first {
+                store.pinLootRoute(first)
+            }
+
+        case "sync_heading":
+            store.syncPlayerHeading((obj["deg"] as? Double) ?? 0)
+
+        case "close_modals":
+            store.showLootRadarSheet = false
+            store.showExtraDrawer = false
+            store.showChatSheet = false
+            store.showSettingsSheet = false
+            store.showLockpickPanel = false
+
+        default:
+            return Data("{\"ok\":false,\"err\":\"unknown_cmd\"}".utf8)
+        }
+        return Data("{\"ok\":true,\"cmd\":\"\(cmd)\"}".utf8)
     }
 }
 

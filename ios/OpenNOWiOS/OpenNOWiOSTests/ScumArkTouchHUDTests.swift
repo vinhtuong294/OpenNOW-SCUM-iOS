@@ -617,8 +617,8 @@ final class ScumArkTouchHUDTests: XCTestCase {
                         heldKeys.remove(vk)
                     }
 
-                case 5: // MouseAbsolute (0x0800 MOUSEEVENTF_ABSOLUTE — immune to Windows EPP & 720p/1080p mismatch!)
-                    guard bytes.count == 22 else { return }
+                case 5: // MouseAbsolute (26-byte Geronimo 0x0800 MOUSEEVENTF_ABSOLUTE — immune to Windows EPP & 720p/1080p mismatch!)
+                    guard bytes.count == 26 || bytes.count == 22 else { return }
                     let cx = UInt16(bytes[4]) << 8 | UInt16(bytes[5])
                     let cy = UInt16(bytes[6]) << 8 | UInt16(bytes[7])
                     let flags = UInt16(bytes[8]) << 8 | UInt16(bytes[9])
@@ -1102,8 +1102,8 @@ final class ScumArkTouchHUDTests: XCTestCase {
                         .position(x: size.width - 24, y: size.height / 2)
                 }
 
-                // Simulated OpenNOW top-left 3 overlay buttons + compact top-right Stats Pill (auto-hidden in Inventory/Loot mode!)
-                if !store.isInventoryMouseMode || store.isEditingLayout {
+                // Simulated OpenNOW top-left 3 overlay buttons + compact top-right Stats Pill (auto-hidden in Clean Touch & Inventory modes!)
+                if (!store.isInventoryMouseMode && (!store.settings.cleanMinimalHud || store.showStreamSystemChrome)) || store.isEditingLayout {
                     HStack(alignment: .top, spacing: 10) {
                         HStack(spacing: 10) {
                             Circle().fill(Color.black.opacity(0.55)).frame(width: 36, height: 36)
@@ -1563,7 +1563,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
                         let t = (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[$1]) << ($1 * 8) }
                         switch t {
                         case 5:
-                            guard bytes.count == 22 else { continue }
+                            guard bytes.count == 26 || bytes.count == 22 else { continue }
                             let cx = UInt16(bytes[4]) << 8 | UInt16(bytes[5])
                             let cy = UInt16(bytes[6]) << 8 | UInt16(bytes[7])
                             let flags = UInt16(bytes[8]) << 8 | UInt16(bytes[9])
