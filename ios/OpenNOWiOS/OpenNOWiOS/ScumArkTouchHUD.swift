@@ -3783,40 +3783,8 @@ struct ScumArkTouchHUDLayer: View {
                            !store.showExtraDrawer,
                            !store.showLootRadarSheet,
                            !store.isEditingLayout {
-                            HStack(spacing: 5) {
-                                Button {
-                                    store.openLootRadar(tab: 0)
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "location.north.line.fill")
-                                            .font(.system(size: 9.5, weight: .bold))
-                                            .foregroundStyle(.green)
-                                        Text("[\(route.poi.sector)] \(route.poi.name)")
-                                            .font(.system(size: 9.5, weight: .bold))
-                                            .foregroundStyle(.white)
-                                            .lineLimit(1)
-                                            .frame(maxWidth: compactWaypointWidth(for: proxy.size.width), alignment: .leading)
-                                        Text("• \(route.arrowSymbol) \(route.compassLabel) \(route.bearingDegrees)° (~\(String(format: "%.1f", route.distanceKm))km)")
-                                            .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
-                                            .foregroundStyle(.yellow)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    store.clearPinnedLootRoute()
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(.white.opacity(0.75))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 3.5)
-                            .background(Color.black.opacity(0.66), in: Capsule())
-                            .overlay(Capsule().stroke(Color.green.opacity(0.75), lineWidth: 0.9))
-                            .offset(x: topOffsetX)
+                            pinnedWaypointBanner(route: route, screenWidth: proxy.size.width)
+                                .offset(x: topOffsetX)
                         }
 
                         if store.showLockpickPanel && !store.isEditingLayout {
@@ -3892,6 +3860,44 @@ struct ScumArkTouchHUDLayer: View {
 
     private func compactWaypointWidth(for screenWidth: CGFloat) -> CGFloat {
         screenWidth < 760 ? 115 : 175
+    }
+
+    private func pinnedWaypointBanner(route: ScumLootRouteResult, screenWidth: CGFloat) -> some View {
+        let kmText = String(format: "%.1f", route.distanceKm)
+        let navSummary = "• \(route.arrowSymbol) \(route.compassLabel) \(route.bearingDegrees)° (~\(kmText)km)"
+        return HStack(spacing: 5) {
+            Button {
+                store.openLootRadar(tab: 0)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "location.north.line.fill")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.green)
+                    Text("[\(route.poi.sector)] \(route.poi.name)")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .frame(maxWidth: compactWaypointWidth(for: screenWidth), alignment: .leading)
+                    Text(navSummary)
+                        .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
+                        .foregroundStyle(.yellow)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                store.clearPinnedLootRoute()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3.5)
+        .background(Color.black.opacity(0.66), in: Capsule())
+        .overlay(Capsule().stroke(Color.green.opacity(0.75), lineWidth: 0.9))
     }
 
     private func topUtilityBar(compact: Bool) -> some View {
@@ -4715,192 +4721,151 @@ private struct ScumLootRadarOverlay: View {
 
     private var nearestLootNavigatorBody: some View {
         let routes = rankedRoutes
-        let primaryTargetSector = routes.first?.poi.sector
+        let primarySector = routes.first?.poi.sector
         let secondarySectors = Set(routes.dropFirst().map(\.poi.sector))
 
         return VStack(spacing: 7) {
-            // 1. Need Category Selector Strip
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 5) {
-                    ForEach(ScumLootNeedCategory.allCases) { category in
-                        let selected = store.settings.preferredLootNeed == category
-                        Button {
-                            store.settings.preferredLootNeed = category
-                            store.saveSettings()
-                        } label: {
-                            Text(category.label)
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(selected ? .black : .white)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(
-                                    selected ? Color.yellow : Color.white.opacity(0.11),
-                                    in: Capsule()
-                                )
-                                .overlay(
-                                    Capsule().stroke(
-                                        selected ? Color.yellow : Color.white.opacity(0.18),
-                                        lineWidth: 0.8
-                                    )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
+            needCategorySelectorStrip
 
-            // 2. Left: 5x5 SCUM Map Grid (D4..Z0) | Right: Top Nearest POIs with Compass Bearing & Distance
             HStack(alignment: .top, spacing: 10) {
-                VStack(spacing: 3) {
-                    HStack(spacing: 4) {
-                        Text("📍 Ô của bạn: \(store.settings.currentMapSector)")
-                            .font(.system(size: 10, weight: .heavy))
-                            .foregroundStyle(.cyan)
-                        Spacer(minLength: 0)
-                    }
+                sectorGridPanel(primarySector: primarySector, secondarySectors: secondarySectors)
+                rankedRoutesScrollList(routes: routes)
+            }
+        }
+    }
 
-                    // Column Header: 4 3 2 1 0 (West -> East)
-                    HStack(spacing: 2.5) {
-                        Text("")
-                            .frame(width: 12)
-                        ForEach(ScumLootIntelligenceDB.colLabels, id: \.self) { col in
-                            Text(col)
-                                .font(.system(size: 8.5, weight: .bold).monospacedDigit())
-                                .foregroundStyle(.white.opacity(0.65))
-                                .frame(width: 29)
-                        }
-                    }
-
-                    ForEach(ScumLootIntelligenceDB.rowLabels, id: \.self) { row in
-                        HStack(spacing: 2.5) {
-                            Text(row)
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.65))
-                                .frame(width: 12)
-
-                            ForEach(ScumLootIntelligenceDB.colLabels, id: \.self) { col in
-                                let code = "\(row)\(col)"
-                                let isPlayer = (code == store.settings.currentMapSector)
-                                let isBest = (code == primaryTargetSector)
-                                let isRunnerUp = secondarySectors.contains(code)
-
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                    store.selectCurrentSector(code)
-                                } label: {
-                                    ZStack {
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(sectorCellFill(row: row, isPlayer: isPlayer, isBest: isBest))
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .stroke(
-                                                isBest ? Color.green : (isPlayer ? Color.cyan : (isRunnerUp ? Color.yellow.opacity(0.65) : Color.white.opacity(0.16))),
-                                                lineWidth: (isBest || isPlayer) ? 1.5 : 0.8
-                                            )
-                                        VStack(spacing: 0) {
-                                            Text(code)
-                                                .font(.system(size: 8.5, weight: .bold).monospacedDigit())
-                                                .foregroundStyle(.white)
-                                            if isPlayer && isBest {
-                                                Text("📍🎯").font(.system(size: 7))
-                                            } else if isPlayer {
-                                                Text("📍").font(.system(size: 7.5))
-                                            } else if isBest {
-                                                Text("🎯").font(.system(size: 7.5))
-                                            }
-                                        }
-                                    }
-                                    .frame(width: 29, height: 27)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    Text("Chạm ô hiện tại của bạn trên Map\n📍 Bạn • 🎯 Chỗ gần nhất")
-                        .font(.system(size: 8, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.68))
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 2)
-                }
-                .frame(width: 172)
-                .padding(6)
-                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
-
-                // Ranked Nearest Results List
-                ScrollView {
-                    VStack(spacing: 6) {
-                        ForEach(Array(routes.enumerated()), id: \.element.id) { index, route in
-                            let isPinned = (store.pinnedLootWaypoint?.poi.id == route.poi.id)
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 5) {
-                                    Text(index == 0 ? "#1 GẦN NHẤT" : "#\(index + 1)")
-                                        .font(.system(size: 8.5, weight: .heavy))
-                                        .foregroundStyle(index == 0 ? .black : .white)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(
-                                            index == 0 ? Color.green : Color.white.opacity(0.16),
-                                            in: Capsule()
-                                        )
-
-                                    Text("[\(route.poi.sector)] \(route.poi.name)")
-                                        .font(.system(size: 10.5, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(1)
-
-                                    Spacer(minLength: 4)
-
-                                    Button {
-                                        if isPinned {
-                                            store.clearPinnedLootRoute()
-                                        } else {
-                                            store.pinLootRoute(route)
-                                        }
-                                    } label: {
-                                        Text(isPinned ? "✓ Đã ghim" : "📌 Ghim hướng")
-                                            .font(.system(size: 9, weight: .bold))
-                                            .foregroundStyle(isPinned ? .black : .white)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3.5)
-                                            .background(
-                                                isPinned ? Color.yellow : Color.green.opacity(0.45),
-                                                in: Capsule()
-                                            )
-                                            .overlay(Capsule().stroke(Color.green.opacity(0.85), lineWidth: 0.8))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                Text(
-                                    route.distanceKm < 0.45
-                                        ? "📍 NGAY TRONG Ô \(route.poi.sector) CỦA BẠN (cách ~\(String(format: "%.1f", route.distanceKm)) km)"
-                                        : "\(route.arrowSymbol) Chạy hướng \(route.compassLabel) (La bàn \(route.bearingDegrees)°) • Cách ~\(String(format: "%.1f", route.distanceKm)) km"
-                                )
-                                .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
-                                .foregroundStyle(.yellow)
-
-                                Text("📦 Có gì: \(route.poi.lootSummary)")
-                                    .font(.system(size: 9, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.92))
-
-                                Text(route.poi.dangerHint)
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .foregroundStyle(route.poi.dangerHint.contains("⚠️") || route.poi.dangerHint.contains("☢️") || route.poi.dangerHint.contains("☠️") ? .orange : .mint)
-                            }
-                            .padding(8)
-                            .background(
-                                index == 0 ? Color.green.opacity(0.13) : Color.white.opacity(0.06),
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(index == 0 ? Color.green.opacity(0.55) : Color.white.opacity(0.12), lineWidth: 0.9)
-                            )
-                        }
-                    }
+    private var needCategorySelectorStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 5) {
+                ForEach(ScumLootNeedCategory.allCases) { category in
+                    needCategoryChip(category)
                 }
             }
         }
+    }
+
+    private func needCategoryChip(_ category: ScumLootNeedCategory) -> some View {
+        let selected = (store.settings.preferredLootNeed == category)
+        let fgColor: Color = selected ? .black : .white
+        let bgColor: Color = selected ? .yellow : Color.white.opacity(0.11)
+        let strokeColor: Color = selected ? .yellow : Color.white.opacity(0.18)
+
+        return Button {
+            store.settings.preferredLootNeed = category
+            store.saveSettings()
+        } label: {
+            Text(category.label)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(fgColor)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(bgColor, in: Capsule())
+                .overlay(Capsule().stroke(strokeColor, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func sectorGridPanel(primarySector: String?, secondarySectors: Set<String>) -> some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 4) {
+                Text("📍 Ô của bạn: \(store.settings.currentMapSector)")
+                    .font(.system(size: 10, weight: .heavy))
+                    .foregroundStyle(.cyan)
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 2.5) {
+                Text("").frame(width: 12)
+                ForEach(ScumLootIntelligenceDB.colLabels, id: \.self) { col in
+                    Text(col)
+                        .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.65))
+                        .frame(width: 29)
+                }
+            }
+
+            ForEach(ScumLootIntelligenceDB.rowLabels, id: \.self) { row in
+                sectorGridRow(row: row, primarySector: primarySector, secondarySectors: secondarySectors)
+            }
+
+            Text("Chạm ô hiện tại của bạn trên Map\n📍 Bạn • 🎯 Chỗ gần nhất")
+                .font(.system(size: 8, weight: .medium))
+                .foregroundStyle(.white.opacity(0.68))
+                .multilineTextAlignment(.center)
+                .padding(.top, 2)
+        }
+        .frame(width: 172)
+        .padding(6)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func sectorGridRow(row: String, primarySector: String?, secondarySectors: Set<String>) -> some View {
+        HStack(spacing: 2.5) {
+            Text(row)
+                .font(.system(size: 8.5, weight: .bold))
+                .foregroundStyle(.white.opacity(0.65))
+                .frame(width: 12)
+
+            ForEach(ScumLootIntelligenceDB.colLabels, id: \.self) { col in
+                let code = "\(row)\(col)"
+                sectorCellButton(
+                    row: row,
+                    code: code,
+                    isPlayer: code == store.settings.currentMapSector,
+                    isBest: code == primarySector,
+                    isRunnerUp: secondarySectors.contains(code)
+                )
+            }
+        }
+    }
+
+    private func sectorCellButton(
+        row: String,
+        code: String,
+        isPlayer: Bool,
+        isBest: Bool,
+        isRunnerUp: Bool
+    ) -> some View {
+        let strokeColor = sectorCellStroke(isPlayer: isPlayer, isBest: isBest, isRunnerUp: isRunnerUp)
+        let lineWidth: CGFloat = (isBest || isPlayer) ? 1.5 : 0.8
+        let marker = sectorCellMarker(isPlayer: isPlayer, isBest: isBest)
+
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            store.selectCurrentSector(code)
+        } label: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(sectorCellFill(row: row, isPlayer: isPlayer, isBest: isBest))
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .stroke(strokeColor, lineWidth: lineWidth)
+                VStack(spacing: 0) {
+                    Text(code)
+                        .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                    if !marker.isEmpty {
+                        Text(marker)
+                            .font(.system(size: 7))
+                    }
+                }
+            }
+            .frame(width: 29, height: 27)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func sectorCellStroke(isPlayer: Bool, isBest: Bool, isRunnerUp: Bool) -> Color {
+        if isBest { return .green }
+        if isPlayer { return .cyan }
+        if isRunnerUp { return Color.yellow.opacity(0.65) }
+        return Color.white.opacity(0.16)
+    }
+
+    private func sectorCellMarker(isPlayer: Bool, isBest: Bool) -> String {
+        if isPlayer && isBest { return "📍🎯" }
+        if isPlayer { return "📍" }
+        if isBest { return "🎯" }
+        return ""
     }
 
     private func sectorCellFill(row: String, isPlayer: Bool, isBest: Bool) -> Color {
@@ -4908,10 +4873,104 @@ private struct ScumLootRadarOverlay: View {
         if isBest { return Color.green.opacity(0.45) }
         if isPlayer { return Color.blue.opacity(0.62) }
         switch row {
-        case "D": return Color.cyan.opacity(0.14)  // Snowy mountains North
-        case "Z": return Color.teal.opacity(0.16)  // Warm Adriatic coast South
-        default:  return Color.white.opacity(0.08) // Temperate forest/inland
+        case "D": return Color.cyan.opacity(0.14)
+        case "Z": return Color.teal.opacity(0.16)
+        default:  return Color.white.opacity(0.08)
         }
+    }
+
+    private func rankedRoutesScrollList(routes: [ScumLootRouteResult]) -> some View {
+        ScrollView {
+            VStack(spacing: 6) {
+                ForEach(routes.indices, id: \.self) { index in
+                    routeResultCard(route: routes[index], isFirst: index == 0, rankNumber: index + 1)
+                }
+            }
+        }
+    }
+
+    private func routeResultCard(route: ScumLootRouteResult, isFirst: Bool, rankNumber: Int) -> some View {
+        let isPinned = (store.pinnedLootWaypoint?.poi.id == route.poi.id)
+        let rankLabel = isFirst ? "#1 GẦN NHẤT" : "#\(rankNumber)"
+        let rankFg: Color = isFirst ? .black : .white
+        let rankBg: Color = isFirst ? .green : Color.white.opacity(0.16)
+        let cardBg: Color = isFirst ? Color.green.opacity(0.13) : Color.white.opacity(0.06)
+        let cardStroke: Color = isFirst ? Color.green.opacity(0.55) : Color.white.opacity(0.12)
+        let navLine = formattedRouteGuidance(route)
+        let dangerColor = dangerHintColor(route.poi.dangerHint)
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Text(rankLabel)
+                    .font(.system(size: 8.5, weight: .heavy))
+                    .foregroundStyle(rankFg)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(rankBg, in: Capsule())
+
+                Text("[\(route.poi.sector)] \(route.poi.name)")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                pinRouteButton(route: route, isPinned: isPinned)
+            }
+
+            Text(navLine)
+                .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
+                .foregroundStyle(.yellow)
+
+            Text("📦 Có gì: \(route.poi.lootSummary)")
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.white.opacity(0.92))
+
+            Text(route.poi.dangerHint)
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(dangerColor)
+        }
+        .padding(8)
+        .background(cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(cardStroke, lineWidth: 0.9))
+    }
+
+    private func pinRouteButton(route: ScumLootRouteResult, isPinned: Bool) -> some View {
+        let label = isPinned ? "✓ Đã ghim" : "📌 Ghim hướng"
+        let fg: Color = isPinned ? .black : .white
+        let bg: Color = isPinned ? .yellow : Color.green.opacity(0.45)
+
+        return Button {
+            if isPinned {
+                store.clearPinnedLootRoute()
+            } else {
+                store.pinLootRoute(route)
+            }
+        } label: {
+            Text(label)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(fg)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(bg, in: Capsule())
+                .overlay(Capsule().stroke(Color.green.opacity(0.85), lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func formattedRouteGuidance(_ route: ScumLootRouteResult) -> String {
+        let km = String(format: "%.1f", route.distanceKm)
+        if route.distanceKm < 0.45 {
+            return "📍 NGAY TRONG Ô \(route.poi.sector) CỦA BẠN (cách ~\(km) km)"
+        }
+        return "\(route.arrowSymbol) Chạy hướng \(route.compassLabel) (La bàn \(route.bearingDegrees)°) • Cách ~\(km) km"
+    }
+
+    private func dangerHintColor(_ hint: String) -> Color {
+        if hint.contains("⚠️") || hint.contains("☢️") || hint.contains("☠️") {
+            return .orange
+        }
+        return .mint
     }
 
     // MARK: Tab 1 — Building Pre-Loot Scanner (Know What's Inside Before Entering!)
@@ -4934,88 +4993,98 @@ private struct ScumLootRadarOverlay: View {
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach(filteredBuildings) { item in
-                        let badgeColor: Color = item.stars >= 4 ? .green : (item.stars >= 2 ? .orange : .red)
-                        VStack(alignment: .leading, spacing: 3.5) {
-                            HStack(spacing: 6) {
-                                Text("\(item.icon) \(item.name)")
-                                    .font(.system(size: 10.5, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-
-                                Spacer(minLength: 4)
-
-                                Text(item.verdictTag)
-                                    .font(.system(size: 8.5, weight: .heavy))
-                                    .foregroundStyle(item.stars >= 4 ? .black : .white)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2.5)
-                                    .background(
-                                        item.stars >= 4 ? Color.green : badgeColor.opacity(0.75),
-                                        in: Capsule()
-                                    )
-                            }
-
-                            Text("👁 Nhìn từ ngoài: \(item.exteriorCue)")
-                                .font(.system(size: 9, weight: .medium))
-                                .foregroundStyle(.cyan.opacity(0.95))
-
-                            Text("📦 Đồ bên trong: \(item.lootItems)")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.94))
-
-                            HStack(spacing: 6) {
-                                Text("💡 \(item.dangerNote)")
-                                    .font(.system(size: 8.5, weight: .medium))
-                                    .foregroundStyle(item.stars == 1 ? .orange : .yellow.opacity(0.92))
-
-                                Spacer(minLength: 4)
-
-                                if item.hasLockedContainers {
-                                    Button {
-                                        store.showLootRadarSheet = false
-                                        store.toggleLockpickPanel()
-                                    } label: {
-                                        Text("🔓 Auto Cậy")
-                                            .font(.system(size: 8.5, weight: .bold))
-                                            .foregroundStyle(.black)
-                                            .padding(.horizontal, 7)
-                                            .padding(.vertical, 3)
-                                            .background(Color.yellow, in: Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                if let cat = item.matchingNeedCategory {
-                                    Button {
-                                        store.settings.preferredLootNeed = cat
-                                        store.saveSettings()
-                                        store.lootRadarTab = 0
-                                    } label: {
-                                        Text("🧭 Tìm gần nhất")
-                                            .font(.system(size: 8.5, weight: .bold))
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 3)
-                                            .background(Color.green.opacity(0.45), in: Capsule())
-                                            .overlay(Capsule().stroke(Color.green.opacity(0.85), lineWidth: 0.8))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
-                        .padding(8)
-                        .background(
-                            item.stars == 1 ? Color.red.opacity(0.10) : Color.white.opacity(0.06),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(badgeColor.opacity(0.42), lineWidth: 0.9)
-                        )
+                        buildingGuideCard(item)
                     }
                 }
             }
         }
+    }
+
+    private func buildingGuideCard(_ item: ScumBuildingLootGuide) -> some View {
+        let badgeColor = buildingBadgeColor(stars: item.stars)
+        let badgeFg: Color = item.stars >= 4 ? .black : .white
+        let badgeBg: Color = item.stars >= 4 ? .green : badgeColor.opacity(0.75)
+        let noteColor: Color = item.stars == 1 ? .orange : Color.yellow.opacity(0.92)
+        let cardBg: Color = item.stars == 1 ? Color.red.opacity(0.10) : Color.white.opacity(0.06)
+
+        return VStack(alignment: .leading, spacing: 3.5) {
+            HStack(spacing: 6) {
+                Text("\(item.icon) \(item.name)")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Text(item.verdictTag)
+                    .font(.system(size: 8.5, weight: .heavy))
+                    .foregroundStyle(badgeFg)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(badgeBg, in: Capsule())
+            }
+
+            Text("👁 Nhìn từ ngoài: \(item.exteriorCue)")
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.cyan.opacity(0.95))
+
+            Text("📦 Đồ bên trong: \(item.lootItems)")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.94))
+
+            buildingCardFooter(item: item, noteColor: noteColor)
+        }
+        .padding(8)
+        .background(cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(badgeColor.opacity(0.42), lineWidth: 0.9))
+    }
+
+    private func buildingCardFooter(item: ScumBuildingLootGuide, noteColor: Color) -> some View {
+        HStack(spacing: 6) {
+            Text("💡 \(item.dangerNote)")
+                .font(.system(size: 8.5, weight: .medium))
+                .foregroundStyle(noteColor)
+
+            Spacer(minLength: 4)
+
+            if item.hasLockedContainers {
+                Button {
+                    store.showLootRadarSheet = false
+                    store.toggleLockpickPanel()
+                } label: {
+                    Text("🔓 Auto Cậy")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.yellow, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let cat = item.matchingNeedCategory {
+                Button {
+                    store.settings.preferredLootNeed = cat
+                    store.saveSettings()
+                    store.lootRadarTab = 0
+                } label: {
+                    Text("🧭 Tìm gần nhất")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.green.opacity(0.45), in: Capsule())
+                        .overlay(Capsule().stroke(Color.green.opacity(0.85), lineWidth: 0.8))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func buildingBadgeColor(stars: Int) -> Color {
+        if stars >= 4 { return .green }
+        if stars >= 2 { return .orange }
+        return .red
     }
 
     private func filterChip(title: String, tag: Int, tint: Color) -> some View {
