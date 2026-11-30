@@ -1,4 +1,5 @@
 name: Test SCUM iOS HUD on Simulator
+run-name: Verify SCUM bottom-left shortcuts on iPhone 12 Pro
 
 on:
   push:
@@ -13,26 +14,30 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
-      - name: Select newest Xcode and pick iOS Simulator
+      - name: Create exact iPhone 12 Pro Simulator
         id: sim
         run: |
+          set -euo pipefail
           NEWEST_XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
-          echo "Selecting: $NEWEST_XCODE"
           sudo xcode-select -s "$NEWEST_XCODE/Contents/Developer"
           xcodebuild -version
-          UDID=$(xcrun simctl list devices available iPhone -j | python3 -c "
-          import sys, json
-          data = json.load(sys.stdin)['devices']
-          candidates = []
-          for rt, devs in data.items():
-              if 'iOS' not in rt: continue
-              for d in devs:
-                  if d.get('isAvailable') and 'iPhone' in d.get('name', ''):
-                      candidates.append((rt, d['name'], d['udid']))
-          candidates.sort(key=lambda x: (x[0], 'Pro' in x[1], x[1]))
-          print(candidates[-1][2])
-          ")
-          echo "Selected simulator UDID: $UDID"
+
+          DEVICE_TYPE=com.apple.CoreSimulator.SimDeviceType.iPhone-12-Pro
+          xcrun simctl list devicetypes -j | jq -er --arg id "$DEVICE_TYPE" '.devicetypes[] | select(.identifier == $id) | .name'
+          RUNTIMES=$(xcrun simctl list runtimes -j | jq -er '[.runtimes[] | select(.isAvailable == true and (.identifier | contains(".iOS-")))] | sort_by(.version | split(".") | map(tonumber)) | reverse | .[].identifier')
+          UDID=""
+          for RUNTIME in $RUNTIMES; do
+            if UDID=$(xcrun simctl create "iPhone 12 Pro" "$DEVICE_TYPE" "$RUNTIME"); then
+              echo "Selected iPhone 12 Pro: $UDID using $RUNTIME"
+              break
+            fi
+            UDID=""
+          done
+          if [ -z "$UDID" ]; then
+            echo "::error::No installed iOS runtime can create the iPhone 12 Pro device type"
+            exit 1
+          fi
+          xcrun simctl list devices -j | jq -e --arg udid "$UDID" '.devices | to_entries[] | .key as $runtime | .value[] | select(.udid == $udid) | {name, udid, deviceTypeIdentifier, runtime: $runtime}'
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
 
       - name: Prepare vendored native libraries
@@ -56,7 +61,7 @@ jobs:
           xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
           xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b
 
-      - name: Run ScumArkTouchHUDTests on booted Simulator
+      - name: Replay SCUM player inputs and check the HUD
         run: |
           rm -rf /tmp/scum-hud-screenshots TestResults.xcresult
           set -o pipefail
