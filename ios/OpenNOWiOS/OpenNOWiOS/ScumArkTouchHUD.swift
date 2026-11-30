@@ -3908,7 +3908,7 @@ final class ScumArkHudStore: ObservableObject {
         }
 
         if totalDx != 0 || totalDy != 0 {
-            dispatcher.sendMouseDelta(dx: totalDx, dy: totalDy)
+            dispatcher.moveArkCamera(dx: totalDx, dy: totalDy)
         }
     }
 
