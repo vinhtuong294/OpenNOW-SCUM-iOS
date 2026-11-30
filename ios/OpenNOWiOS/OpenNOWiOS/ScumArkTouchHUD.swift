@@ -1230,6 +1230,52 @@ enum ScumLootIntelligenceDB {
         return (Double(cIdx) + 0.5, Double(rIdx) + 0.5)
     }
 
+    static func sectorCode(forGridX gx: Double, gridY gy: Double) -> String {
+        let cIdx = min(max(Int(gx.rounded(.down)), 0), colLabels.count - 1)
+        let rIdx = min(max(Int(gy.rounded(.down)), 0), rowLabels.count - 1)
+        return "\(rowLabels[rIdx])\(colLabels[cIdx])"
+    }
+
+    static func formattedDistance(_ km: Double) -> String {
+        if km < 1.0 {
+            let meters = max(10, Int((km * 1000.0 / 10.0).rounded()) * 10)
+            return "\(meters) m"
+        }
+        return String(format: "%.2f km", km)
+    }
+
+    static func formattedETA(distanceKm: Double, speedMps: Double) -> String {
+        let effSpeed = max(1.5, speedMps)
+        let totalSec = max(5, Int(((distanceKm * 1000.0) / effSpeed).rounded()))
+        if totalSec < 60 {
+            return "~\(totalSec)s"
+        }
+        let mins = totalSec / 60
+        let secs = totalSec % 60
+        return secs >= 10 ? "~\(mins)p \(secs)s" : "~\(mins)p"
+    }
+
+    static func matchingBuildingGuide(for poi: ScumMapPOI) -> ScumBuildingLootGuide? {
+        let guideId: String?
+        if poi.id.hasPrefix("police_") {
+            guideId = "police"
+        } else if poi.id.hasPrefix("hospital_") || poi.id.hasPrefix("sanitarium_") || poi.id.hasPrefix("med_") {
+            guideId = "pharmacy"
+        } else if poi.id.hasPrefix("scrapyard_") || poi.id.hasPrefix("trainyard_") || poi.id.hasPrefix("quarry_")
+            || poi.id.hasPrefix("sawmill_") || poi.id.hasPrefix("garage_") || poi.id.hasPrefix("port_") {
+            guideId = "garage"
+        } else if poi.id.hasPrefix("airfield_") || poi.id.hasPrefix("naval_") || poi.id.hasPrefix("zeljava_")
+            || poi.id.hasPrefix("prison_") || poi.id.hasPrefix("torpedo_") || poi.id.hasPrefix("bunker_") {
+            guideId = "bunker"
+        } else if poi.id.hasPrefix("shooting_") || poi.id.hasPrefix("castle_") {
+            guideId = "hunting"
+        } else {
+            guideId = nil
+        }
+        guard let guideId else { return nil }
+        return buildingGuides.first { $0.id == guideId }
+    }
+
     static func compassDirection(for deg: Int) -> (arrow: String, name: String) {
         let normalized = ((deg % 360) + 360) % 360
         switch normalized {
@@ -1244,10 +1290,9 @@ enum ScumLootIntelligenceDB {
         }
     }
 
-    static func route(fromSector sector: String, to poi: ScumMapPOI) -> ScumLootRouteResult {
-        let origin = sectorCenter(for: sector) ?? (2.5, 2.5)
-        let dx = poi.gridX - origin.x
-        let dy = poi.gridY - origin.y
+    static func route(fromGridX gx: Double, gridY gy: Double, to poi: ScumMapPOI) -> ScumLootRouteResult {
+        let dx = poi.gridX - gx
+        let dy = poi.gridY - gy
         let distKm = hypot(dx, dy) * kmPerSector
         // 0° = North (dy < 0), 90° = East (dx > 0), 180° = South (dy > 0), 270° = West (dx < 0)
         let rad = atan2(dx, -dy)
@@ -1263,10 +1308,20 @@ enum ScumLootIntelligenceDB {
         )
     }
 
-    static func nearestPOIs(fromSector sector: String, category: ScumLootNeedCategory, limit: Int = 5) -> [ScumLootRouteResult] {
+    static func route(fromSector sector: String, to poi: ScumMapPOI) -> ScumLootRouteResult {
+        let origin = sectorCenter(for: sector) ?? (2.5, 2.5)
+        return route(fromGridX: origin.x, gridY: origin.y, to: poi)
+    }
+
+    static func nearestPOIs(fromGridX gx: Double, gridY gy: Double, category: ScumLootNeedCategory, limit: Int = 5) -> [ScumLootRouteResult] {
         let candidates = pois.filter { $0.categories.contains(category) }
-        let scored = candidates.map { route(fromSector: sector, to: $0) }
+        let scored = candidates.map { route(fromGridX: gx, gridY: gy, to: $0) }
         return Array(scored.sorted { $0.distanceKm < $1.distanceKm }.prefix(limit))
+    }
+
+    static func nearestPOIs(fromSector sector: String, category: ScumLootNeedCategory, limit: Int = 5) -> [ScumLootRouteResult] {
+        let origin = sectorCenter(for: sector) ?? (2.5, 2.5)
+        return nearestPOIs(fromGridX: origin.x, gridY: origin.y, category: category, limit: limit)
     }
 
     static let buildingGuides: [ScumBuildingLootGuide] = [
@@ -1554,6 +1609,8 @@ struct ScumArkSettings: Codable, Equatable {
     var autoLockpickRetryLoop: Bool = false
     var currentMapSector: String = "B2"
     var preferredLootNeed: ScumLootNeedCategory = .policeEarlyGuns
+    var showLootCompassBar: Bool = true
+    var showLootMiniRadar: Bool = true
     var invertY: Bool = false
     var hudOpacity: Double = 0.30
     var buttonScale: Double = 0.88
@@ -1592,6 +1649,8 @@ struct ScumArkSettings: Codable, Equatable {
         autoLockpickRetryLoop = try c.decodeIfPresent(Bool.self, forKey: .autoLockpickRetryLoop) ?? false
         currentMapSector = try c.decodeIfPresent(String.self, forKey: .currentMapSector) ?? "B2"
         preferredLootNeed = try c.decodeIfPresent(ScumLootNeedCategory.self, forKey: .preferredLootNeed) ?? .policeEarlyGuns
+        showLootCompassBar = try c.decodeIfPresent(Bool.self, forKey: .showLootCompassBar) ?? true
+        showLootMiniRadar = try c.decodeIfPresent(Bool.self, forKey: .showLootMiniRadar) ?? true
         invertY = try c.decodeIfPresent(Bool.self, forKey: .invertY) ?? false
         hudOpacity = try c.decodeIfPresent(Double.self, forKey: .hudOpacity) ?? 0.30
         buttonScale = try c.decodeIfPresent(Double.self, forKey: .buttonScale) ?? 0.88
@@ -1637,9 +1696,14 @@ final class ScumArkHudStore: ObservableObject {
     @Published var showLootRadarSheet: Bool = false
     @Published var lootRadarTab: Int = 0 // 0 = Nearest GPS Map, 1 = Building Pre-Loot Scanner
     @Published var pinnedLootWaypoint: ScumLootRouteResult? = nil
+    @Published var playerGridX: Double = 2.5
+    @Published var playerGridY: Double = 2.5
+    @Published var hasPrecisePlayerPosition: Bool = false
+    @Published var isCalibratingOnGameMap: Bool = false
     @Published var estimatedHeadingDeg: Double = 0
     @Published var headingCalibrated: Bool = false
     @Published var showHeadingSyncBar: Bool = false
+    @Published var currentMoveSpeedMps: Double = 0
     @Published var postInteractLootPromptVisible: Bool = false
     @Published var showStreamSystemChrome: Bool = false
     @Published var isCapturingUsbScreenshot: Bool = false
@@ -1690,6 +1754,13 @@ final class ScumArkHudStore: ObservableObject {
     private var configuredSessionGame: String?
     private var scrollRepeatTimer: Timer?
     private var activeScrollDirection: Int?
+    private var deadReckoningTimer: Timer?
+    private var lastDeadReckoningTickAt: TimeInterval = 0
+    private var activeMoveForwardAxis: Double = 0
+    private var activeMoveStrafeAxis: Double = 0
+    private var activeMovePaceGear: Int = 0
+    private var drivingGasHeld: Bool = false
+    private var drivingReverseHeld: Bool = false
     private let motionManager = CMMotionManager()
     private var gyroRunning = false
     private var lastOverlayToggleAt: TimeInterval = 0
@@ -1699,6 +1770,10 @@ final class ScumArkHudStore: ObservableObject {
 
     init() {
         loadSettings()
+        if let center = ScumLootIntelligenceDB.sectorCenter(for: settings.currentMapSector) {
+            playerGridX = center.x
+            playerGridY = center.y
+        }
         hardwareSafeInsets = ScumHardwareSafeArea.windowInsets()
         dispatcher.onRelativeCameraYaw = { [weak self] dx in
             guard let self, self.overlayMode == .fps else { return }
@@ -1862,6 +1937,9 @@ final class ScumArkHudStore: ObservableObject {
         }
         if showExtraDrawer {
             showExtraDrawer = false
+        }
+        if isCalibratingOnGameMap {
+            isCalibratingOnGameMap = false
         }
     }
 
@@ -2109,6 +2187,7 @@ final class ScumArkHudStore: ObservableObject {
         } else {
             dispatcher.releaseKey(.w)
         }
+        refreshDeadReckoningTimer()
     }
 
     func toggleAutoRun() {
@@ -2231,27 +2310,178 @@ final class ScumArkHudStore: ObservableObject {
 
     func selectCurrentSector(_ sector: String) {
         let normalized = sector.uppercased()
-        guard ScumLootIntelligenceDB.sectorCenter(for: normalized) != nil else { return }
+        guard let center = ScumLootIntelligenceDB.sectorCenter(for: normalized) else { return }
         settings.currentMapSector = normalized
+        playerGridX = center.x
+        playerGridY = center.y
+        hasPrecisePlayerPosition = false
         saveSettings()
-        if let currentPin = pinnedLootWaypoint {
-            // Always recompute live distance & compass bearing to pinned POI regardless of active category tab!
-            pinnedLootWaypoint = ScumLootIntelligenceDB.route(
-                fromSector: normalized,
-                to: currentPin.poi
-            )
+        recomputePinnedRouteFromPlayerPosition()
+    }
+
+    /// Sets exact sub-sector `(gridX, gridY)` in SCUM's `5x5` island space (`0.0...5.0`),
+    /// optionally locking exact compass heading (`0°...359°`) from 1-swipe Map (M) calibration!
+    func setPlayerPosition(gridX: Double, gridY: Double, headingDeg: Double? = nil, showFeedback: Bool = true) {
+        let clampedX = min(max(gridX, 0.02), 4.98)
+        let clampedY = min(max(gridY, 0.02), 4.98)
+        playerGridX = clampedX
+        playerGridY = clampedY
+        hasPrecisePlayerPosition = true
+        let sector = ScumLootIntelligenceDB.sectorCode(forGridX: clampedX, gridY: clampedY)
+        if settings.currentMapSector != sector {
+            settings.currentMapSector = sector
+        }
+        if let headingDeg {
+            let norm = ((headingDeg.truncatingRemainder(dividingBy: 360.0)) + 360.0).truncatingRemainder(dividingBy: 360.0)
+            estimatedHeadingDeg = norm
+            headingCalibrated = true
+            showHeadingSyncBar = false
+        }
+        saveSettings()
+        recomputePinnedRouteFromPlayerPosition()
+        if showFeedback {
+            if headingDeg != nil {
+                let dir = ScumLootIntelligenceDB.compassDirection(for: Int(estimatedHeadingDeg.rounded()))
+                showToast("Đã định vị [\(sector)] • Hướng \(dir.name) (\(Int(estimatedHeadingDeg.rounded()))°)")
+            } else {
+                showToast("Đã chấm vị trí chính xác tại ô \(sector)")
+            }
         }
     }
 
+    func recomputePinnedRouteFromPlayerPosition() {
+        guard let currentPin = pinnedLootWaypoint else { return }
+        pinnedLootWaypoint = ScumLootIntelligenceDB.route(
+            fromGridX: playerGridX,
+            gridY: playerGridY,
+            to: currentPin.poi
+        )
+    }
+
     func pinLootRoute(_ route: ScumLootRouteResult) {
-        pinnedLootWaypoint = route
+        pinnedLootWaypoint = ScumLootIntelligenceDB.route(
+            fromGridX: playerGridX,
+            gridY: playerGridY,
+            to: route.poi
+        )
         showLootRadarSheet = false
         refreshGyroState()
-        showToast("Đã ghim: \(route.poi.name) (\(route.arrowSymbol) \(route.bearingDegrees)°)")
+        refreshDeadReckoningTimer()
+        let distText = ScumLootIntelligenceDB.formattedDistance(pinnedLootWaypoint?.distanceKm ?? route.distanceKm)
+        showToast("Đã ghim: \(route.poi.name) (\(distText))")
+    }
+
+    func pinNextNearestLootStop() {
+        let currentId = pinnedLootWaypoint?.poi.id
+        let candidates = ScumLootIntelligenceDB.nearestPOIs(
+            fromGridX: playerGridX,
+            gridY: playerGridY,
+            category: settings.preferredLootNeed,
+            limit: 6
+        )
+        if let next = candidates.first(where: { $0.poi.id != currentId }) {
+            pinLootRoute(next)
+        } else {
+            openLootRadar(tab: 0)
+        }
     }
 
     func clearPinnedLootRoute() {
         pinnedLootWaypoint = nil
+        refreshDeadReckoningTimer()
+    }
+
+    func updateMovementTelemetry(forward: Double, strafe: Double, paceGear: Int) {
+        activeMoveForwardAxis = forward
+        activeMoveStrafeAxis = strafe
+        activeMovePaceGear = paceGear
+        refreshDeadReckoningTimer()
+    }
+
+    func updateDrivingPedalTelemetry(gas: Bool? = nil, reverse: Bool? = nil) {
+        if let gas { drivingGasHeld = gas }
+        if let reverse { drivingReverseHeld = reverse }
+        refreshDeadReckoningTimer()
+    }
+
+    private func effectiveMoveSpeedMps() -> (forward: Double, strafe: Double) {
+        guard overlayMode == .fps else { return (0, 0) }
+        if isDrivingMode {
+            if drivingGasHeld { return (16.0, 0) }
+            if drivingReverseHeld { return (-5.5, 0) }
+            return (0, 0)
+        }
+        let fwdAxis = autoRunActive ? 1.0 : activeMoveForwardAxis
+        let strAxis = autoRunActive ? 0.0 : activeMoveStrafeAxis
+        guard fwdAxis != 0 || strAxis != 0 else { return (0, 0) }
+        let baseSpeed: Double
+        if slowWalkActive {
+            baseSpeed = 1.6
+        } else if autoRunActive || activeMovePaceGear >= 3 {
+            baseSpeed = 6.2
+        } else if activeMovePaceGear == 2 {
+            baseSpeed = 3.9
+        } else {
+            baseSpeed = 2.0
+        }
+        let mag = hypot(fwdAxis, strAxis)
+        return ((fwdAxis / max(1.0, mag)) * baseSpeed, (strAxis / max(1.0, mag)) * baseSpeed * 0.72)
+    }
+
+    /// Deterministic dead-reckoning GPS integrator: moves `(playerGridX, playerGridY)` along current heading
+    /// at real SCUM pace (Walk 1.6m/s, Jog 3.9m/s, Sprint 6.2m/s, Vehicle 16m/s) and counts down waypoint distance live!
+    func advanceDeadReckoning(dt: TimeInterval) {
+        guard dt > 0, overlayMode == .fps else {
+            currentMoveSpeedMps = 0
+            return
+        }
+        let (vFwd, vStrafe) = effectiveMoveSpeedMps()
+        let speed = hypot(vFwd, vStrafe)
+        currentMoveSpeedMps = speed
+        guard speed > 0.05 else { return }
+
+        let rad = estimatedHeadingDeg * .pi / 180.0
+        // 0° = North (dy = -1), 90° = East (dx = +1)
+        let fwdX = sin(rad)
+        let fwdY = -cos(rad)
+        let rightX = cos(rad)
+        let rightY = sin(rad)
+
+        let metersX = (fwdX * vFwd + rightX * vStrafe) * dt
+        let metersY = (fwdY * vFwd + rightY * vStrafe) * dt
+        let gridPerMeter = 1.0 / (ScumLootIntelligenceDB.kmPerSector * 1000.0)
+
+        playerGridX = min(max(playerGridX + metersX * gridPerMeter, 0.02), 4.98)
+        playerGridY = min(max(playerGridY + metersY * gridPerMeter, 0.02), 4.98)
+        let newSector = ScumLootIntelligenceDB.sectorCode(forGridX: playerGridX, gridY: playerGridY)
+        if settings.currentMapSector != newSector {
+            settings.currentMapSector = newSector
+        }
+        recomputePinnedRouteFromPlayerPosition()
+    }
+
+    private func refreshDeadReckoningTimer() {
+        let (vFwd, vStrafe) = effectiveMoveSpeedMps()
+        let isMoving = hypot(vFwd, vStrafe) > 0.05
+        let shouldRun = isEnabled && overlayMode == .fps && isMoving && (pinnedLootWaypoint != nil || headingCalibrated || hasPrecisePlayerPosition)
+        if shouldRun {
+            if deadReckoningTimer == nil {
+                lastDeadReckoningTickAt = ProcessInfo.processInfo.systemUptime
+                deadReckoningTimer = Timer.scheduledTimer(withTimeInterval: 0.20, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        let now = ProcessInfo.processInfo.systemUptime
+                        let dt = min(max(now - self.lastDeadReckoningTickAt, 0.05), 0.50)
+                        self.lastDeadReckoningTickAt = now
+                        self.advanceDeadReckoning(dt: dt)
+                    }
+                }
+            }
+        } else {
+            deadReckoningTimer?.invalidate()
+            deadReckoningTimer = nil
+            currentMoveSpeedMps = 0
+        }
     }
 
     func stopAutoLockpick(statusMessage: String? = nil) {
@@ -2731,6 +2961,9 @@ final class ScumArkHudStore: ObservableObject {
         if adsToggledOn { toggleADSLock() }
         if leanState != .none { toggleLean(.none) }
         if slowWalkActive { toggleSlowWalk() }
+        drivingGasHeld = false
+        drivingReverseHeld = false
+        updateMovementTelemetry(forward: 0, strafe: 0, paceGear: 0)
         dispatcher.setJoystickKeys([])
         releaseInventoryStates()
     }
@@ -2758,6 +2991,13 @@ final class ScumArkHudStore: ObservableObject {
         autoLockpickTask = nil
         lockpickVisionSensor.setEnabled(false)
         stopContinuousScroll()
+        deadReckoningTimer?.invalidate()
+        deadReckoningTimer = nil
+        activeMoveForwardAxis = 0
+        activeMoveStrafeAxis = 0
+        activeMovePaceGear = 0
+        drivingGasHeld = false
+        drivingReverseHeld = false
         isHoldingADSButton = false
         if gyroRunning {
             gyroRunning = false
@@ -3954,8 +4194,8 @@ final class ScumArkTouchCanvasView: UIView {
         // Immediately arrest any active ARK camera glide the microsecond a finger touches glass!
         stopCameraInertia()
 
-        // Ignore background game-canvas touches while a full-screen HUD modal sheet is open
-        if store.showLootRadarSheet || store.showChatSheet || store.showSettingsSheet {
+        // Ignore background game-canvas touches while a full-screen HUD modal sheet or Map calibration overlay is open
+        if store.showLootRadarSheet || store.showChatSheet || store.showSettingsSheet || store.isCalibratingOnGameMap {
             return
         }
 
@@ -4207,6 +4447,7 @@ final class ScumArkTouchCanvasView: UIView {
                 stickSprintLatched = false
                 currentJoystickPaceGear = 0
                 stickLockPill.isHidden = true
+                store.updateMovementTelemetry(forward: 0, strafe: 0, paceGear: 0)
                 store.dispatcher.setJoystickKeys([])
                 if shouldLockAutoRun {
                     store.setAutoRun(true)
@@ -4561,6 +4802,10 @@ final class ScumArkTouchCanvasView: UIView {
             store.inventoryWatcher.disarm()
             store.postInteractLootPromptVisible = false
         }
+        let fwdAxis = (desiredKeys.contains(.w) ? 1.0 : 0.0) - (desiredKeys.contains(.s) ? 1.0 : 0.0)
+        let strAxis = (desiredKeys.contains(.d) ? 1.0 : 0.0) - (desiredKeys.contains(.a) ? 1.0 : 0.0)
+        let effectiveGear = store.settings.joystickAutoSprint ? max(1, currentJoystickPaceGear) : 2
+        store.updateMovementTelemetry(forward: fwdAxis, strafe: strAxis, paceGear: desiredKeys.isEmpty ? 0 : effectiveGear)
         store.dispatcher.setJoystickKeys(desiredKeys)
     }
 
@@ -4729,8 +4974,10 @@ final class ScumArkTouchCanvasView: UIView {
         case .steerRight:
             store.dispatcher.pressKey(.d)
         case .gas:
+            store.updateDrivingPedalTelemetry(gas: true)
             store.dispatcher.pressKey(.w)
         case .brakeReverse:
+            store.updateDrivingPedalTelemetry(reverse: true)
             store.dispatcher.pressKey(.s)
         case .handbrake:
             store.dispatcher.pressKey(.space)
@@ -4758,8 +5005,10 @@ final class ScumArkTouchCanvasView: UIView {
         case .steerRight:
             store.dispatcher.releaseKey(.d)
         case .gas:
+            store.updateDrivingPedalTelemetry(gas: false)
             store.dispatcher.releaseKey(.w)
         case .brakeReverse:
+            store.updateDrivingPedalTelemetry(reverse: false)
             store.dispatcher.releaseKey(.s)
         case .handbrake:
             store.dispatcher.releaseKey(.space)
@@ -5378,6 +5627,29 @@ struct ScumArkTouchHUDLayer: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
+                    // 2B. Top-Left Heading-Up Tactical Mini-Radar (only when a Loot destination is pinned & enabled)
+                    if let route = store.pinnedLootWaypoint,
+                       store.settings.showLootMiniRadar,
+                       !store.isInventoryMouseMode,
+                       !store.showLockpickPanel,
+                       !store.showExtraDrawer,
+                       !store.showLootRadarSheet,
+                       !store.showSettingsSheet,
+                       !store.showChatSheet,
+                       !store.isEditingLayout {
+                        let radarTopY: CGFloat = cleanCenteredTop ? 12 : 66
+                        ScumLiveMiniRadarView(store: store, targetRoute: route)
+                            .padding(.top, radarTopY)
+                            .padding(.leading, max(effLeading + 10, 12))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
+
+                    // 2C. 1-Swipe GPS Position & Heading Calibration Grid directly over SCUM's real Map (M)
+                    if store.overlayMode == .map && store.isCalibratingOnGameMap && !store.isEditingLayout {
+                        ScumGameMapCalibrationOverlay(store: store)
+                            .zIndex(18)
+                    }
+
                     // 3. Inventory / Health / Map Bottom-Center Waist Bar (0% top VICINITY occlusion, 0% side clothes occlusion!)
                     if store.isInventoryMouseMode && !store.isEditingLayout {
                         inventoryBottomDock
@@ -5476,36 +5748,80 @@ struct ScumArkTouchHUDLayer: View {
     }
 
     private func pinnedWaypointBanner(route: ScumLootRouteResult, screenWidth: CGFloat) -> some View {
-        VStack(spacing: 3) {
-            pinnedWaypointTopCapsule(route: route, screenWidth: screenWidth)
+        let arrived = route.distanceKm < 0.18
+        return VStack(spacing: 3) {
+            if store.settings.showLootCompassBar {
+                ScumLiveCompassTapeView(
+                    headingDeg: store.estimatedHeadingDeg,
+                    targetBearingDeg: Double(route.bearingDegrees),
+                    headingCalibrated: store.headingCalibrated,
+                    width: screenWidth < 760 ? 220 : 272
+                )
+            }
+
+            pinnedWaypointTopCapsule(route: route, screenWidth: screenWidth, arrived: arrived)
+
+            if arrived, let guide = ScumLootIntelligenceDB.matchingBuildingGuide(for: route.poi) {
+                HStack(spacing: 6) {
+                    Text("Nhận diện: \(guide.exteriorCue)")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                    Button {
+                        store.pinNextNearestLootStop()
+                    } label: {
+                        Text("Điểm tiếp")
+                            .font(.system(size: 8.5, weight: .heavy))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Color.green, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3.5)
+                .frame(maxWidth: screenWidth < 760 ? 340 : 420)
+                .background(Color.black.opacity(0.78), in: Capsule())
+                .overlay(Capsule().stroke(Color.green.opacity(0.75), lineWidth: 0.9))
+            }
+
             if store.showHeadingSyncBar {
                 headingCalibrationStrip
             }
         }
     }
 
-    private func pinnedWaypointTopCapsule(route: ScumLootRouteResult, screenWidth: CGFloat) -> some View {
-        let kmText = String(format: "%.1f", route.distanceKm)
+    private func pinnedWaypointTopCapsule(route: ScumLootRouteResult, screenWidth: CGFloat, arrived: Bool) -> some View {
+        let distText = ScumLootIntelligenceDB.formattedDistance(route.distanceKm)
+        let etaSpeed = store.currentMoveSpeedMps > 1.2 ? store.currentMoveSpeedMps : (store.isDrivingMode ? 16.0 : 5.8)
+        let etaText = ScumLootIntelligenceDB.formattedETA(distanceKm: route.distanceKm, speedMps: etaSpeed)
         let turn = store.turnGuidance(toward: route.bearingDegrees)
-        let guidanceText = store.headingCalibrated
-            ? "\(turn.text) (~\(kmText)km)"
-            : "• \(route.arrowSymbol) \(route.compassLabel) \(route.bearingDegrees)° (~\(kmText)km)"
-        let guidanceColor: Color = store.headingCalibrated
-            ? (turn.onTrack ? .green : .yellow)
-            : .yellow
-        let strokeColor: Color = (store.headingCalibrated && turn.onTrack) ? .green : Color.cyan.opacity(0.80)
+        let guidanceText: String
+        if arrived {
+            guidanceText = "ĐÃ TỚI (\(distText))"
+        } else if store.headingCalibrated {
+            guidanceText = "\(turn.onTrack ? "THẲNG TIẾN" : turn.text) • \(distText) (\(etaText))"
+        } else {
+            guidanceText = "\(route.arrowSymbol) \(route.bearingDegrees)° • \(distText)"
+        }
+        let guidanceColor: Color = arrived ? .green : (store.headingCalibrated ? (turn.onTrack ? .green : .yellow) : .yellow)
+        let strokeColor: Color = (arrived || (store.headingCalibrated && turn.onTrack)) ? .green : Color.cyan.opacity(0.80)
+        let arrowRotation = store.headingCalibrated ? Double(turn.deltaDeg) : Double(route.bearingDegrees)
         let syncTitle = store.headingCalibrated
             ? "\(Int(store.estimatedHeadingDeg.rounded()))°"
-            : "Chuẩn hướng"
+            : "Chỉnh hướng"
 
         return HStack(spacing: 5) {
             Button {
                 store.openLootRadar(tab: 0)
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "location.north.line.fill")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.green)
+                HStack(spacing: 4.5) {
+                    Image(systemName: arrived ? "checkmark.circle.fill" : "arrow.up.circle.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(guidanceColor)
+                        .rotationEffect(.degrees(arrived ? 0 : arrowRotation))
+                        .animation(.linear(duration: 0.08), value: arrowRotation)
                     Text("[\(route.poi.sector)] \(route.poi.name)")
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(.white)
@@ -5516,6 +5832,19 @@ struct ScumArkTouchHUDLayer: View {
                         .foregroundStyle(guidanceColor)
                         .lineLimit(1)
                 }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                store.settings.showLootMiniRadar.toggle()
+                store.saveSettings()
+            } label: {
+                Text("Radar")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(store.settings.showLootMiniRadar ? .black : .white.opacity(0.85))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(store.settings.showLootMiniRadar ? Color.green : Color.white.opacity(0.14), in: Capsule())
             }
             .buttonStyle(.plain)
 
@@ -5542,7 +5871,7 @@ struct ScumArkTouchHUDLayer: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
-        .background(Color.black.opacity(0.72), in: Capsule())
+        .background(Color.black.opacity(0.76), in: Capsule())
         .overlay(Capsule().stroke(strokeColor, lineWidth: 1.0))
     }
 
@@ -5909,13 +6238,23 @@ struct ScumArkTouchHUDLayer: View {
             dockActionBtn("Đóng Map", width: 62, height: 26, bg: Color.orange.opacity(0.72), stroke: .orange) {
                 store.closeOverlayWithKey(.m)
             }
-            dockActionBtn("Tìm Đồ Gần Nhất", width: 96, height: 26, bg: Color.green.opacity(0.45), stroke: .green) {
+            dockActionBtn(
+                store.isCalibratingOnGameMap ? "Hủy Định vị" : "Định vị",
+                width: store.isCalibratingOnGameMap ? 72 : 54,
+                height: 26,
+                bg: store.isCalibratingOnGameMap ? Color.cyan.opacity(0.85) : Color.cyan.opacity(0.45),
+                stroke: .cyan
+            ) {
+                store.isCalibratingOnGameMap.toggle()
+            }
+            dockActionBtn("Tìm Đồ Gần Nhất", width: 92, height: 26, bg: Color.green.opacity(0.45), stroke: .green) {
+                store.isCalibratingOnGameMap = false
                 store.openLootRadar(tab: 0)
             }
-            dockActionBtn("Đã Đóng", width: 54, height: 26, bg: Color.green.opacity(0.38), stroke: .green) {
+            dockActionBtn("Đã Đóng", width: 52, height: 26, bg: Color.green.opacity(0.38), stroke: .green) {
                 store.returnToFpsWithoutKey()
             }
-            dockActionBtn("Esc", width: 34, height: 26, bg: Color.black.opacity(0.55), stroke: Color.white.opacity(0.30)) {
+            dockActionBtn("Esc", width: 32, height: 26, bg: Color.black.opacity(0.55), stroke: Color.white.opacity(0.30)) {
                 store.closeOverlayWithKey(.escape)
             }
         }
@@ -6319,6 +6658,401 @@ private struct ScumAutoLockpickOverlay: View {
     }
 }
 
+// MARK: - Live PUBG-Style Sliding Compass Tape, Heading-Up Mini-Radar & SCUM Map (M) 1-Swipe GPS Calibration
+
+private struct ScumLiveCompassTapeView: View {
+    let headingDeg: Double
+    let targetBearingDeg: Double
+    let headingCalibrated: Bool
+    let width: CGFloat
+
+    private func signedAngleDelta(from: Double, to: Double) -> Double {
+        let diff = (to - from + 540.0).truncatingRemainder(dividingBy: 360.0) - 180.0
+        return diff < -180.0 ? diff + 360.0 : diff
+    }
+
+    private func cardinalLabel(for deg: Int) -> String? {
+        switch ((deg % 360) + 360) % 360 {
+        case 0:   return "B"
+        case 45:  return "ĐB"
+        case 90:  return "Đ"
+        case 135: return "ĐN"
+        case 180: return "N"
+        case 225: return "TN"
+        case 270: return "T"
+        case 315: return "TB"
+        default:  return nil
+        }
+    }
+
+    var body: some View {
+        let delta = signedAngleDelta(from: headingDeg, to: targetBearingDeg)
+        let onTrack = headingCalibrated && abs(delta) <= 15.0
+        let halfFov: Double = 75.0 // 150° visible ribbon
+
+        ZStack {
+            Canvas { context, size in
+                let midX = size.width / 2
+                let pxPerDeg = size.width / CGFloat(halfFov * 2)
+                let startStep = Int(floor((headingDeg - halfFov - 15.0) / 15.0)) * 15
+                let endStep = Int(ceil((headingDeg + halfFov + 15.0) / 15.0)) * 15
+
+                var d = startStep
+                while d <= endStep {
+                    let diff = Double(d) - headingDeg
+                    let x = midX + CGFloat(diff) * pxPerDeg
+                    if x >= 10 && x <= size.width - 10 {
+                        let norm = ((d % 360) + 360) % 360
+                        let isCardinal = (norm % 45 == 0)
+                        let tickH: CGFloat = isCardinal ? 5.5 : 3.5
+                        var tick = Path()
+                        tick.move(to: CGPoint(x: x, y: 0))
+                        tick.addLine(to: CGPoint(x: x, y: tickH))
+                        context.stroke(
+                            tick,
+                            with: .color(isCardinal ? .white.opacity(0.75) : .white.opacity(0.32)),
+                            lineWidth: isCardinal ? 1.1 : 0.75
+                        )
+
+                        if let card = cardinalLabel(for: norm) {
+                            let isNorth = (norm == 0)
+                            let text = Text(card)
+                                .font(.system(size: isNorth ? 9.5 : 8.5, weight: .heavy))
+                                .foregroundColor(isNorth ? .cyan : .white.opacity(0.92))
+                            context.draw(text, at: CGPoint(x: x, y: 13.5))
+                        } else if norm % 30 == 0 {
+                            let text = Text(String(format: "%03d", norm))
+                                .font(.system(size: 7.5, weight: .semibold).monospacedDigit())
+                                .foregroundColor(.white.opacity(0.55))
+                            context.draw(text, at: CGPoint(x: x, y: 13.5))
+                        }
+                    }
+                    d += 15
+                }
+
+                // Target marker diamond on the compass ribbon (or glowing turn chevron on left/right edge!)
+                let clampedDelta = min(max(delta, -halfFov + 6), halfFov - 6)
+                let markerX = midX + CGFloat(clampedDelta) * pxPerDeg
+                let markerColor: Color = onTrack ? .green : .yellow
+
+                if abs(delta) <= halfFov - 5 {
+                    var diamond = Path()
+                    diamond.move(to: CGPoint(x: markerX, y: 1.5))
+                    diamond.addLine(to: CGPoint(x: markerX + 4.5, y: 6.0))
+                    diamond.addLine(to: CGPoint(x: markerX, y: 10.5))
+                    diamond.addLine(to: CGPoint(x: markerX - 4.5, y: 6.0))
+                    diamond.closeSubpath()
+                    context.fill(diamond, with: .color(markerColor))
+                } else {
+                    let isRight = delta > 0
+                    let edgeX: CGFloat = isRight ? (size.width - 10) : 10
+                    let chevron = Text(isRight ? ">>" : "<<")
+                        .font(.system(size: 8.5, weight: .black))
+                        .foregroundColor(.yellow)
+                    context.draw(chevron, at: CGPoint(x: edgeX, y: 11))
+                }
+
+                // Fixed top-center hairline needle
+                var needle = Path()
+                needle.move(to: CGPoint(x: midX, y: 0))
+                needle.addLine(to: CGPoint(x: midX, y: size.height))
+                context.stroke(needle, with: .color(onTrack ? .green : .white.opacity(0.85)), lineWidth: 1.4)
+            }
+            .frame(width: width, height: 21)
+        }
+        .background(Color.black.opacity(0.68), in: Capsule())
+        .overlay(Capsule().stroke(onTrack ? Color.green.opacity(0.90) : Color.white.opacity(0.24), lineWidth: 0.9))
+        .allowsHitTesting(false)
+    }
+}
+
+private struct ScumLiveMiniRadarView: View {
+    @ObservedObject var store: ScumArkHudStore
+    let targetRoute: ScumLootRouteResult
+
+    private let diameter: CGFloat = 78
+    private let radarRangeGrid: Double = 1.15 // ~3.5 km radius
+
+    private func poiDotColor(_ poi: ScumMapPOI) -> Color {
+        if poi.id == targetRoute.poi.id { return .green }
+        if poi.categories.contains(.traderSafeZone) { return .yellow }
+        if poi.categories.contains(.militaryEndgame) { return .red }
+        if poi.categories.contains(.policeEarlyGuns) { return .orange }
+        if poi.categories.contains(.medicalMeds) { return .pink }
+        return .cyan
+    }
+
+    var body: some View {
+        let headingRad = store.estimatedHeadingDeg * .pi / 180.0
+        let distText = ScumLootIntelligenceDB.formattedDistance(targetRoute.distanceKm)
+
+        Button {
+            store.openLootRadar(tab: 0)
+        } label: {
+            VStack(spacing: 3) {
+                ZStack {
+                    Canvas { context, size in
+                        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+                        let radius = min(size.width, size.height) / 2 - 2
+
+                        // Subtle range rings & crosshairs
+                        for factor in [0.42, 0.78] as [CGFloat] {
+                            let r = radius * factor
+                            let ringRect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
+                            context.stroke(Path(ellipseIn: ringRect), with: .color(.white.opacity(0.12)), lineWidth: 0.7)
+                        }
+                        var cross = Path()
+                        cross.move(to: CGPoint(x: center.x - radius, y: center.y))
+                        cross.addLine(to: CGPoint(x: center.x + radius, y: center.y))
+                        cross.move(to: CGPoint(x: center.x, y: center.y - radius))
+                        cross.addLine(to: CGPoint(x: center.x, y: center.y + radius))
+                        context.stroke(cross, with: .color(.white.opacity(0.08)), lineWidth: 0.6)
+
+                        // Player forward FOV cone (always pointing UP in heading-up radar!)
+                        var fov = Path()
+                        fov.move(to: center)
+                        fov.addArc(
+                            center: center,
+                            radius: radius * 0.62,
+                            startAngle: .degrees(-120),
+                            endAngle: .degrees(-60),
+                            clockwise: false
+                        )
+                        fov.closeSubpath()
+                        context.fill(fov, with: .color(.cyan.opacity(0.18)))
+
+                        func projectToRadar(gx: Double, gy: Double) -> CGPoint {
+                            let dx = gx - store.playerGridX
+                            let dy = gy - store.playerGridY
+                            // Rotate by -heading so player's current facing is straight UP!
+                            let cosH = cos(-headingRad)
+                            let sinH = sin(-headingRad)
+                            let rx = dx * cosH - dy * sinH
+                            let ry = dx * sinH + dy * cosH
+                            let scale = Double(radius - 5) / radarRangeGrid
+                            var px = rx * scale
+                            var py = ry * scale
+                            let len = hypot(px, py)
+                            let maxR = Double(radius - 4)
+                            if len > maxR && len > 0.001 {
+                                px = px / len * maxR
+                                py = py / len * maxR
+                            }
+                            return CGPoint(x: center.x + CGFloat(px), y: center.y + CGFloat(py))
+                        }
+
+                        // Nearby POIs plotted around player
+                        for poi in ScumLootIntelligenceDB.pois {
+                            guard poi.id != targetRoute.poi.id else { continue }
+                            let distGrid = hypot(poi.gridX - store.playerGridX, poi.gridY - store.playerGridY)
+                            guard distGrid <= radarRangeGrid * 1.05 else { continue }
+                            let pt = projectToRadar(gx: poi.gridX, gy: poi.gridY)
+                            let r: CGFloat = poi.categories.contains(store.settings.preferredLootNeed) ? 2.4 : 1.7
+                            context.fill(
+                                Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
+                                with: .color(poiDotColor(poi).opacity(0.85))
+                            )
+                        }
+
+                        // Direct vector & glowing target dot to pinned POI
+                        let targetPt = projectToRadar(gx: targetRoute.poi.gridX, gy: targetRoute.poi.gridY)
+                        var routeLine = Path()
+                        routeLine.move(to: center)
+                        routeLine.addLine(to: targetPt)
+                        context.stroke(
+                            routeLine,
+                            with: .color(.green.opacity(0.85)),
+                            style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [3, 2.5])
+                        )
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: targetPt.x - 3.6, y: targetPt.y - 3.6, width: 7.2, height: 7.2)),
+                            with: .color(.green)
+                        )
+                        context.stroke(
+                            Path(ellipseIn: CGRect(x: targetPt.x - 3.6, y: targetPt.y - 3.6, width: 7.2, height: 7.2)),
+                            with: .color(.white.opacity(0.9)),
+                            lineWidth: 0.8
+                        )
+
+                        // Orbiting North ('B') badge on bezel
+                        let northAngle = -headingRad - .pi / 2
+                        let northPt = CGPoint(
+                            x: center.x + CGFloat(cos(northAngle)) * (radius - 6),
+                            y: center.y + CGFloat(sin(northAngle)) * (radius - 6)
+                        )
+                        context.draw(
+                            Text("B").font(.system(size: 7.5, weight: .black)).foregroundColor(.cyan),
+                            at: northPt
+                        )
+
+                        // Center player directional arrow
+                        var arrow = Path()
+                        arrow.move(to: CGPoint(x: center.x, y: center.y - 5.2))
+                        arrow.addLine(to: CGPoint(x: center.x + 3.8, y: center.y + 4.0))
+                        arrow.addLine(to: CGPoint(x: center.x, y: center.y + 1.8))
+                        arrow.addLine(to: CGPoint(x: center.x - 3.8, y: center.y + 4.0))
+                        arrow.closeSubpath()
+                        context.fill(arrow, with: .color(.white))
+                    }
+                    .frame(width: diameter, height: diameter)
+                    .background(Color(red: 0.05, green: 0.07, blue: 0.09).opacity(0.80), in: Circle())
+                    .overlay(Circle().stroke(Color.green.opacity(0.65), lineWidth: 1.1))
+                }
+
+                Text("\(store.settings.currentMapSector) • \(distText)")
+                    .font(.system(size: 8, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.black.opacity(0.72), in: Capsule())
+                    .overlay(Capsule().stroke(Color.cyan.opacity(0.45), lineWidth: 0.7))
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct ScumGameMapCalibrationOverlay: View {
+    @ObservedObject var store: ScumArkHudStore
+    @State private var dragStart: CGPoint? = nil
+    @State private var dragCurrent: CGPoint? = nil
+
+    var body: some View {
+        GeometryReader { proxy in
+            let gridSide = min(proxy.size.height * 0.80, proxy.size.width * 0.56)
+            let gridRect = CGRect(
+                x: (proxy.size.width - gridSide) / 2,
+                y: (proxy.size.height - gridSide) / 2 - 8,
+                width: gridSide,
+                height: gridSide
+            )
+
+            ZStack {
+                Color.black.opacity(0.24)
+                    .ignoresSafeArea()
+
+                // Translucent 5x5 SCUM grid aligned directly over SCUM's full-island Map (M)
+                ZStack {
+                    Canvas { context, size in
+                        let cellW = size.width / 5.0
+                        let cellH = size.height / 5.0
+                        for i in 0...5 {
+                            let x = CGFloat(i) * cellW
+                            let y = CGFloat(i) * cellH
+                            var vLine = Path()
+                            vLine.move(to: CGPoint(x: x, y: 0))
+                            vLine.addLine(to: CGPoint(x: x, y: size.height))
+                            context.stroke(vLine, with: .color(.cyan.opacity(i == 0 || i == 5 ? 0.85 : 0.42)), lineWidth: i == 0 || i == 5 ? 1.5 : 0.8)
+
+                            var hLine = Path()
+                            hLine.move(to: CGPoint(x: 0, y: y))
+                            hLine.addLine(to: CGPoint(x: size.width, y: y))
+                            context.stroke(hLine, with: .color(.cyan.opacity(i == 0 || i == 5 ? 0.85 : 0.42)), lineWidth: i == 0 || i == 5 ? 1.5 : 0.8)
+                        }
+
+                        for r in 0..<5 {
+                            for c in 0..<5 {
+                                let code = "\(ScumLootIntelligenceDB.rowLabels[r])\(ScumLootIntelligenceDB.colLabels[c])"
+                                context.draw(
+                                    Text(code).font(.system(size: 9, weight: .bold)).foregroundColor(.cyan.opacity(0.85)),
+                                    at: CGPoint(x: (CGFloat(c) + 0.5) * cellW, y: (CGFloat(r) + 0.5) * cellH)
+                                )
+                            }
+                        }
+
+                        // Current saved player marker
+                        let px = CGFloat(store.playerGridX / 5.0) * size.width
+                        let py = CGFloat(store.playerGridY / 5.0) * size.height
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: px - 4.5, y: py - 4.5, width: 9, height: 9)),
+                            with: .color(.green.opacity(0.85))
+                        )
+
+                        // Live finger tap-and-drag vector along the player's arrow on SCUM Map
+                        if let start = dragStart {
+                            let localStart = CGPoint(x: start.x - gridRect.minX, y: start.y - gridRect.minY)
+                            context.fill(
+                                Path(ellipseIn: CGRect(x: localStart.x - 5.5, y: localStart.y - 5.5, width: 11, height: 11)),
+                                with: .color(.cyan)
+                            )
+                            if let cur = dragCurrent {
+                                let localCur = CGPoint(x: cur.x - gridRect.minX, y: cur.y - gridRect.minY)
+                                let dist = hypot(localCur.x - localStart.x, localCur.y - localStart.y)
+                                if dist >= 10 {
+                                    var vec = Path()
+                                    vec.move(to: localStart)
+                                    vec.addLine(to: localCur)
+                                    context.stroke(vec, with: .color(.yellow), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(width: gridRect.width, height: gridRect.height)
+                .position(x: gridRect.midX, y: gridRect.midY)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .named("scumMapCalibSpace"))
+                        .onChanged { value in
+                            if dragStart == nil { dragStart = value.startLocation }
+                            dragCurrent = value.location
+                        }
+                        .onEnded { value in
+                            let start = value.startLocation
+                            let end = value.location
+                            let gx = Double((start.x - gridRect.minX) / max(1, gridRect.width)) * 5.0
+                            let gy = Double((start.y - gridRect.minY) / max(1, gridRect.height)) * 5.0
+                            let dx = Double(end.x - start.x)
+                            let dy = Double(end.y - start.y)
+                            let heading: Double?
+                            if hypot(dx, dy) >= 16.0 {
+                                let rawDeg = atan2(dx, -dy) * 180.0 / .pi
+                                heading = rawDeg < 0 ? rawDeg + 360.0 : rawDeg
+                            } else {
+                                heading = nil
+                            }
+                            dragStart = nil
+                            dragCurrent = nil
+                            store.isCalibratingOnGameMap = false
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            store.setPlayerPosition(gridX: gx, gridY: gy, headingDeg: heading)
+                        }
+                )
+
+                // Top instruction bar
+                VStack {
+                    HStack(spacing: 8) {
+                        Text("Chạm đúng mũi tên bạn trên Map rồi kéo nhẹ theo hướng đang nhìn")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+
+                        Button("Hủy") {
+                            store.isCalibratingOnGameMap = false
+                        }
+                        .font(.system(size: 10, weight: .heavy))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.yellow, in: Capsule())
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.94), in: Capsule())
+                    .overlay(Capsule().stroke(Color.cyan.opacity(0.85), lineWidth: 1.1))
+                    .padding(.top, 10)
+                    Spacer()
+                }
+            }
+            .coordinateSpace(name: "scumMapCalibSpace")
+        }
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
+    }
+}
+
 // MARK: - SCUM Building Pre-Loot Scanner & Nearest-Loot 5x5 Sector GPS Navigator
 
 private struct ScumLootRadarOverlay: View {
@@ -6327,7 +7061,8 @@ private struct ScumLootRadarOverlay: View {
 
     private var rankedRoutes: [ScumLootRouteResult] {
         ScumLootIntelligenceDB.nearestPOIs(
-            fromSector: store.settings.currentMapSector,
+            fromGridX: store.playerGridX,
+            gridY: store.playerGridY,
             category: store.settings.preferredLootNeed,
             limit: 5
         )
@@ -6357,6 +7092,26 @@ private struct ScumLootRadarOverlay: View {
                     tabButton(title: "Soi Nhà Trước Khi Vào", tag: 1)
 
                     Spacer(minLength: 4)
+
+                    Button {
+                        store.showLootRadarSheet = false
+                        store.triggerMapToggle(ignoreDebounce: true)
+                        if store.overlayMode == .map {
+                            store.isCalibratingOnGameMap = true
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "scope")
+                                .font(.system(size: 10, weight: .bold))
+                            Text("Định vị Map (M)")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5.5)
+                        .background(Color.cyan, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
 
                     Button {
                         store.showLootRadarSheet = false
@@ -6514,11 +7269,13 @@ private struct ScumLootRadarOverlay: View {
     }
 
     private func sectorGridPanel(primarySector: String?, secondarySectors: Set<String>) -> some View {
-        VStack(spacing: 3) {
+        let primaryPoi = rankedRoutes.first?.poi
+        return VStack(spacing: 3) {
             HStack(spacing: 4) {
-                Text("Ô của bạn: \(store.settings.currentMapSector)")
-                    .font(.system(size: 10, weight: .heavy))
+                Text(store.hasPrecisePlayerPosition ? "Vị trí: \(store.settings.currentMapSector) (chính xác)" : "Ô của bạn: \(store.settings.currentMapSector)")
+                    .font(.system(size: 9.5, weight: .heavy))
                     .foregroundStyle(.cyan)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
             }
 
@@ -6538,11 +7295,34 @@ private struct ScumLootRadarOverlay: View {
                 }
             }
             .overlay {
-                sectorRouteVectorOverlay(primarySector: primarySector)
+                sectorRouteVectorOverlay(primaryPoi: primaryPoi)
             }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let gridMinX: CGFloat = 14.5
+                        let gridW: CGFloat = 155.0
+                        let gridH: CGFloat = 137.0
+                        let gx = Double((value.location.x - gridMinX) / gridW) * 5.0
+                        let gy = Double(value.location.y / gridH) * 5.0
+                        guard gx >= 0 && gx <= 5.0 && gy >= 0 && gy <= 5.0 else { return }
+                        store.setPlayerPosition(gridX: gx, gridY: gy, headingDeg: nil, showFeedback: false)
+                    }
+                    .onEnded { value in
+                        let gridMinX: CGFloat = 14.5
+                        let gridW: CGFloat = 155.0
+                        let gridH: CGFloat = 137.0
+                        let gx = Double((value.location.x - gridMinX) / gridW) * 5.0
+                        let gy = Double(value.location.y / gridH) * 5.0
+                        guard gx >= 0 && gx <= 5.0 && gy >= 0 && gy <= 5.0 else { return }
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        store.setPlayerPosition(gridX: gx, gridY: gy, headingDeg: nil, showFeedback: false)
+                    }
+            )
 
-            Text("Chạm ô hiện tại của bạn trên Map\nBẠN -> ĐÍCH gần nhất")
-                .font(.system(size: 8, weight: .medium))
+            Text("Chạm bất kỳ vị trí nào trên đảo\nChấm xanh: Bạn • Mũi tên vàng: Đích")
+                .font(.system(size: 7.5, weight: .medium))
                 .foregroundStyle(.white.opacity(0.68))
                 .multilineTextAlignment(.center)
                 .padding(.top, 2)
@@ -6552,51 +7332,89 @@ private struct ScumLootRadarOverlay: View {
         .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func sectorGridCellCenter(for sectorCode: String) -> CGPoint? {
-        guard sectorCode.count == 2 else { return nil }
-        let rowStr = String(sectorCode.prefix(1)).uppercased()
-        let colStr = String(sectorCode.suffix(1))
-        guard let rowIdx = ScumLootIntelligenceDB.rowLabels.firstIndex(of: rowStr),
-              let colIdx = ScumLootIntelligenceDB.colLabels.firstIndex(of: colStr) else {
-            return nil
-        }
-        let cx = 29.0 + CGFloat(colIdx) * 31.5
-        let cy = 12.5 + CGFloat(rowIdx) * 28.0
-        return CGPoint(x: cx, y: cy)
+    private func gridToCanvasPoint(gx: Double, gy: Double) -> CGPoint {
+        let gridMinX: CGFloat = 14.5
+        let gridW: CGFloat = 155.0
+        let gridH: CGFloat = 137.0
+        return CGPoint(
+            x: gridMinX + CGFloat(gx / 5.0) * gridW,
+            y: CGFloat(gy / 5.0) * gridH
+        )
     }
 
     @ViewBuilder
-    private func sectorRouteVectorOverlay(primarySector: String?) -> some View {
-        if let target = primarySector,
-           target != store.settings.currentMapSector,
-           let start = sectorGridCellCenter(for: store.settings.currentMapSector),
-           let end = sectorGridCellCenter(for: target) {
-            Canvas { context, _ in
+    private func sectorRouteVectorOverlay(primaryPoi: ScumMapPOI?) -> some View {
+        Canvas { context, _ in
+            // 1. Plot all SCUM POIs as crisp micro-dots (bright for selected category, faint for others)
+            for poi in ScumLootIntelligenceDB.pois {
+                let pt = gridToCanvasPoint(gx: poi.gridX, gy: poi.gridY)
+                let matchesNeed = poi.categories.contains(store.settings.preferredLootNeed)
+                let isBest = (poi.id == primaryPoi?.id)
+                let r: CGFloat = isBest ? 3.5 : (matchesNeed ? 2.3 : 1.3)
+                let color: Color = isBest ? .green : (matchesNeed ? .yellow.opacity(0.92) : .white.opacity(0.28))
+                context.fill(
+                    Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
+                    with: .color(color)
+                )
+            }
+
+            // 2. Exact player position + heading cone
+            let start = gridToCanvasPoint(gx: store.playerGridX, gy: store.playerGridY)
+            if store.headingCalibrated {
+                let headRad = (store.estimatedHeadingDeg - 90.0) * .pi / 180.0
+                var cone = Path()
+                cone.move(to: start)
+                cone.addArc(
+                    center: start,
+                    radius: 13,
+                    startAngle: .radians(headRad - 0.42),
+                    endAngle: .radians(headRad + 0.42),
+                    clockwise: false
+                )
+                cone.closeSubpath()
+                context.fill(cone, with: .color(.cyan.opacity(0.32)))
+            }
+
+            // 3. Direct vector arrow from exact player position -> #1 nearest destination
+            if let target = primaryPoi {
+                let end = gridToCanvasPoint(gx: target.gridX, gy: target.gridY)
                 let dx = end.x - start.x
                 let dy = end.y - start.y
                 let len = hypot(dx, dy)
-                guard len > 8 else { return }
-                let ux = dx / len
-                let uy = dy / len
-                let tip = CGPoint(x: end.x - ux * 6, y: end.y - uy * 6)
-                let tail = CGPoint(x: start.x + ux * 6, y: start.y + uy * 6)
+                if len > 8 {
+                    let ux = dx / len
+                    let uy = dy / len
+                    let tip = CGPoint(x: end.x - ux * 4.5, y: end.y - uy * 4.5)
+                    let tail = CGPoint(x: start.x + ux * 4.5, y: start.y + uy * 4.5)
 
-                var line = Path()
-                line.move(to: tail)
-                line.addLine(to: tip)
-                context.stroke(line, with: .color(.yellow.opacity(0.95)), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                    var line = Path()
+                    line.move(to: tail)
+                    line.addLine(to: tip)
+                    context.stroke(line, with: .color(.yellow.opacity(0.95)), style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
 
-                let headLen: CGFloat = 7.5
-                let wing: CGFloat = 4.5
-                var head = Path()
-                head.move(to: tip)
-                head.addLine(to: CGPoint(x: tip.x - ux * headLen - uy * wing, y: tip.y - uy * headLen + ux * wing))
-                head.addLine(to: CGPoint(x: tip.x - ux * headLen + uy * wing, y: tip.y - uy * headLen - ux * wing))
-                head.closeSubpath()
-                context.fill(head, with: .color(.yellow))
+                    let headLen: CGFloat = 6.5
+                    let wing: CGFloat = 4.0
+                    var head = Path()
+                    head.move(to: tip)
+                    head.addLine(to: CGPoint(x: tip.x - ux * headLen - uy * wing, y: tip.y - uy * headLen + ux * wing))
+                    head.addLine(to: CGPoint(x: tip.x - ux * headLen + uy * wing, y: tip.y - uy * headLen - ux * wing))
+                    head.closeSubpath()
+                    context.fill(head, with: .color(.yellow))
+                }
             }
-            .allowsHitTesting(false)
+
+            // 4. Glowing cyan player pin on top
+            context.fill(
+                Path(ellipseIn: CGRect(x: start.x - 3.6, y: start.y - 3.6, width: 7.2, height: 7.2)),
+                with: .color(.cyan)
+            )
+            context.stroke(
+                Path(ellipseIn: CGRect(x: start.x - 3.6, y: start.y - 3.6, width: 7.2, height: 7.2)),
+                with: .color(.white),
+                lineWidth: 1.0
+            )
         }
+        .allowsHitTesting(false)
     }
 
     private func sectorGridRow(row: String, primarySector: String?, secondarySectors: Set<String>) -> some View {
@@ -6630,29 +7448,23 @@ private struct ScumLootRadarOverlay: View {
         let lineWidth: CGFloat = (isBest || isPlayer) ? 1.5 : 0.8
         let marker = sectorCellMarker(isPlayer: isPlayer, isBest: isBest)
 
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            store.selectCurrentSector(code)
-        } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(sectorCellFill(row: row, isPlayer: isPlayer, isBest: isBest))
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .stroke(strokeColor, lineWidth: lineWidth)
-                VStack(spacing: 0) {
-                    Text(code)
-                        .font(.system(size: 8.5, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                    if !marker.isEmpty {
-                        Text(marker)
-                            .font(.system(size: 6.5, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.92))
-                    }
+        return ZStack {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(sectorCellFill(row: row, isPlayer: isPlayer, isBest: isBest))
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .stroke(strokeColor, lineWidth: lineWidth)
+            VStack(spacing: 0) {
+                Text(code)
+                    .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                if !marker.isEmpty {
+                    Text(marker)
+                        .font(.system(size: 6.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.92))
                 }
             }
-            .frame(width: 29, height: 25)
         }
-        .buttonStyle(.plain)
+        .frame(width: 29, height: 25)
     }
 
     private func sectorCellStroke(isPlayer: Bool, isBest: Bool, isRunnerUp: Bool) -> Color {
@@ -6760,15 +7572,16 @@ private struct ScumLootRadarOverlay: View {
     }
 
     private func formattedRouteGuidance(_ route: ScumLootRouteResult) -> String {
-        let km = String(format: "%.1f", route.distanceKm)
-        if route.distanceKm < 0.45 {
-            return "NGAY TRONG Ô \(route.poi.sector) CỦA BẠN (cách ~\(km) km)"
+        let distText = ScumLootIntelligenceDB.formattedDistance(route.distanceKm)
+        let etaText = ScumLootIntelligenceDB.formattedETA(distanceKm: route.distanceKm, speedMps: store.isDrivingMode ? 16.0 : 5.8)
+        if route.distanceKm < 0.25 {
+            return "RẤT GẦN TRONG Ô \(route.poi.sector) (\(distText) • \(etaText))"
         }
         if store.headingCalibrated {
             let turn = store.turnGuidance(toward: route.bearingDegrees)
-            return "\(turn.text) • \(route.arrowSymbol) \(route.compassLabel) \(route.bearingDegrees)° • Cách ~\(km) km"
+            return "\(turn.text) • \(route.arrowSymbol) \(route.bearingDegrees)° • \(distText) (\(etaText))"
         }
-        return "\(route.arrowSymbol) Chạy hướng \(route.compassLabel) (La bàn \(route.bearingDegrees)°) • Cách ~\(km) km"
+        return "Chạy hướng \(route.compassLabel) (\(route.bearingDegrees)°) • \(distText) (\(etaText))"
     }
 
     private func dangerHintColor(_ hint: String) -> Color {
@@ -7358,6 +8171,8 @@ private struct ScumHudSettingsOverlay: View {
 
             settingsCard {
                 Toggle("Giao diện Chạm Tay Tối Giản ARK (6 nút phải + Túi/Map)", isOn: $store.settings.cleanMinimalHud)
+                Toggle("Thanh La bàn trượt PUBG khi ghim điểm Loot", isOn: $store.settings.showLootCompassBar)
+                Toggle("Mini-Radar góc trên-trái khi ghim điểm Loot", isOn: $store.settings.showLootMiniRadar)
                 Toggle("Full màn hình chừa Tai Thỏ (Chuẩn iPhone 12 Pro)", isOn: $store.settings.notchSafeFullScreen)
                 if let onToggleStretchToFill {
                     Toggle("Phóng đầy khung hình video (bỏ viền đen trên/dưới)", isOn: Binding(

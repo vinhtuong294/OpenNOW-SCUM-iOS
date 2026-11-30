@@ -1263,7 +1263,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
             s.toastText = nil
         }
         try await renderScenario(filename: "11-loot-radar-map.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
-            s.settings.currentMapSector = "B3"
+            s.setPlayerPosition(gridX: 1.68, gridY: 2.62, headingDeg: 25, showFeedback: false)
             s.settings.preferredLootNeed = .lockpickTools
             s.openLootRadar(tab: 0)
             s.toastText = nil
@@ -1273,8 +1273,8 @@ final class ScumArkTouchHUDTests: XCTestCase {
             s.toastText = nil
         }
         try await renderScenario(filename: "13-fps-pinned-waypoint.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
-            s.settings.currentMapSector = "B3"
-            if let route = ScumLootIntelligenceDB.nearestPOIs(fromSector: "B3", category: .policeEarlyGuns).first {
+            s.setPlayerPosition(gridX: 1.65, gridY: 2.38, headingDeg: 350, showFeedback: false)
+            if let route = ScumLootIntelligenceDB.nearestPOIs(fromGridX: 1.65, gridY: 2.38, category: .policeEarlyGuns).first {
                 s.pinLootRoute(route)
             }
             s.toastText = nil
@@ -1284,11 +1284,10 @@ final class ScumArkTouchHUDTests: XCTestCase {
             s.toastText = nil
         }
         try await renderScenario(filename: "15-fps-live-turn-compass.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
-            s.settings.currentMapSector = "B3"
-            if let route = ScumLootIntelligenceDB.nearestPOIs(fromSector: "B3", category: .policeEarlyGuns).first {
+            s.setPlayerPosition(gridX: 1.50, gridY: 2.50, headingDeg: 95, showFeedback: false)
+            if let route = ScumLootIntelligenceDB.nearestPOIs(fromGridX: 1.50, gridY: 2.50, category: .policeEarlyGuns).first {
                 s.pinLootRoute(route)
             }
-            s.syncPlayerHeading(45)
             s.showHeadingSyncBar = true
             s.toastText = nil
         }
@@ -1315,6 +1314,19 @@ final class ScumArkTouchHUDTests: XCTestCase {
         try await renderScenario(filename: "20-layout-edit-clean.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
             s.settings.cleanMinimalHud = true
             s.isEditingLayout = true
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "21-map-gps-calibration.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.setPlayerPosition(gridX: 1.62, gridY: 2.45, headingDeg: 40, showFeedback: false)
+            s.overlayMode = .map
+            s.isCalibratingOnGameMap = true
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "22-fps-loot-arrived-banner.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.setPlayerPosition(gridX: 1.45, gridY: 1.58, headingDeg: 0, showFeedback: false)
+            if let policeC3 = ScumLootIntelligenceDB.pois.first(where: { $0.id == "police_c3" }) {
+                s.pinLootRoute(ScumLootIntelligenceDB.route(fromGridX: 1.45, gridY: 1.58, to: policeC3))
+            }
             s.toastText = nil
         }
     }
@@ -2092,6 +2104,62 @@ final class ScumArkTouchHUDTests: XCTestCase {
         try await Task.sleep(nanoseconds: 60_000_000)
         XCTAssertEqual(store.overlayMode, .inventory, "With autoExitInventoryVision=false, HUD must stay in .inventory")
 
+        try assertAllPacketsValidForNativeNVST(sink.packets)
+    }
+
+    func testLootGpsProCompassDeadReckoningAndMapCalibration() async throws {
+        // 1. Sub-sector grid -> sector code mapping & formatting helpers
+        XCTAssertEqual(ScumLootIntelligenceDB.sectorCode(forGridX: 0.2, gridY: 0.2), "D4")
+        XCTAssertEqual(ScumLootIntelligenceDB.sectorCode(forGridX: 4.8, gridY: 0.2), "D0")
+        XCTAssertEqual(ScumLootIntelligenceDB.sectorCode(forGridX: 0.2, gridY: 4.8), "Z4")
+        XCTAssertEqual(ScumLootIntelligenceDB.sectorCode(forGridX: 4.8, gridY: 4.8), "Z0")
+        XCTAssertEqual(ScumLootIntelligenceDB.sectorCode(forGridX: 2.5, gridY: 2.5), "B2")
+        XCTAssertEqual(ScumLootIntelligenceDB.formattedDistance(0.42), "420 m")
+        XCTAssertEqual(ScumLootIntelligenceDB.formattedDistance(1.456), "1.46 km")
+        XCTAssertEqual(ScumLootIntelligenceDB.formattedETA(distanceKm: 0.58, speedMps: 5.8), "~1p 40s")
+
+        let policeC3 = try XCTUnwrap(ScumLootIntelligenceDB.pois.first(where: { $0.id == "police_c3" }))
+        let guide = try XCTUnwrap(ScumLootIntelligenceDB.matchingBuildingGuide(for: policeC3))
+        XCTAssertEqual(guide.id, "police")
+
+        // 2. Settings persistence for new Loot GPS toggles (backwards-compatible with legacy JSON `{}`)
+        let legacy = try JSONDecoder().decode(ScumArkSettings.self, from: Data("{}".utf8))
+        XCTAssertTrue(legacy.showLootCompassBar)
+        XCTAssertTrue(legacy.showLootMiniRadar)
+
+        // 3. Sub-sector calibration (`setPlayerPosition`) + live Dead-Reckoning GPS countdown across sector border!
+        let store = ScumArkHudStore()
+        let (bridge, sink) = makeBridgeAndSink()
+        store.configureForSession(gameTitle: "SCUM", inputBridge: bridge, touchProvisioned: true)
+        store.settings = ScumArkSettings()
+        store.settings.preferredLootNeed = .policeEarlyGuns
+
+        // Place player just South of C3/B3 border (gridY = 2.08 -> sector B3) facing straight North (0°) toward police_c3 (1.45, 1.55)
+        store.setPlayerPosition(gridX: 1.45, gridY: 2.08, headingDeg: 0, showFeedback: false)
+        XCTAssertEqual(store.settings.currentMapSector, "B3")
+        XCTAssertTrue(store.hasPrecisePlayerPosition)
+        XCTAssertTrue(store.headingCalibrated)
+
+        store.pinLootRoute(ScumLootIntelligenceDB.route(fromGridX: 1.45, gridY: 2.08, to: policeC3))
+        let initialDist = try XCTUnwrap(store.pinnedLootWaypoint?.distanceKm)
+        XCTAssertEqual(initialDist, 0.53 * ScumLootIntelligenceDB.kmPerSector, accuracy: 0.02)
+
+        // Sprint straight North via Auto-Run for 60 simulated seconds (6.2 m/s * 60s = 372 m -> crosses B3 -> C3!)
+        store.setAutoRun(true)
+        store.advanceDeadReckoning(dt: 60.0)
+        let afterDist = try XCTUnwrap(store.pinnedLootWaypoint?.distanceKm)
+        XCTAssertLessThan(afterDist, initialDist - 0.34, "Running straight toward POI must count down live distance (~372 m)")
+        XCTAssertGreaterThan(afterDist, initialDist - 0.40)
+        XCTAssertEqual(store.settings.currentMapSector, "C3", "Crossing gridY < 2.0 while sprinting North must auto-update sector B3 -> C3")
+
+        // 4. Multi-stop next-POI chaining skips already-visited POI cleanly
+        let firstPoiId = store.pinnedLootWaypoint?.poi.id
+        store.pinNextNearestLootStop()
+        let nextPoiId = store.pinnedLootWaypoint?.poi.id
+        XCTAssertNotNil(nextPoiId)
+        XCTAssertNotEqual(nextPoiId, firstPoiId, "pinNextNearestLootStop must advance to the next distinct nearest POI")
+
+        store.releaseAllInputs()
         try assertAllPacketsValidForNativeNVST(sink.packets)
     }
 }
