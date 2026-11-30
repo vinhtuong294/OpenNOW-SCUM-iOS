@@ -6784,6 +6784,10 @@ private struct ScumLiveMiniRadarView: View {
 
     var body: some View {
         let headingRad = store.estimatedHeadingDeg * .pi / 180.0
+        let playerX = store.playerGridX
+        let playerY = store.playerGridY
+        let preferredNeed = store.settings.preferredLootNeed
+        let sectorLabel = store.settings.currentMapSector
         let distText = ScumLootIntelligenceDB.formattedDistance(targetRoute.distanceKm)
 
         Button {
@@ -6822,8 +6826,8 @@ private struct ScumLiveMiniRadarView: View {
                         context.fill(fov, with: .color(.cyan.opacity(0.18)))
 
                         func projectToRadar(gx: Double, gy: Double) -> CGPoint {
-                            let dx = gx - store.playerGridX
-                            let dy = gy - store.playerGridY
+                            let dx = gx - playerX
+                            let dy = gy - playerY
                             // Rotate by -heading so player's current facing is straight UP!
                             let cosH = cos(-headingRad)
                             let sinH = sin(-headingRad)
@@ -6844,10 +6848,10 @@ private struct ScumLiveMiniRadarView: View {
                         // Nearby POIs plotted around player
                         for poi in ScumLootIntelligenceDB.pois {
                             guard poi.id != targetRoute.poi.id else { continue }
-                            let distGrid = hypot(poi.gridX - store.playerGridX, poi.gridY - store.playerGridY)
+                            let distGrid = hypot(poi.gridX - playerX, poi.gridY - playerY)
                             guard distGrid <= radarRangeGrid * 1.05 else { continue }
                             let pt = projectToRadar(gx: poi.gridX, gy: poi.gridY)
-                            let r: CGFloat = poi.categories.contains(store.settings.preferredLootNeed) ? 2.4 : 1.7
+                            let r: CGFloat = poi.categories.contains(preferredNeed) ? 2.4 : 1.7
                             context.fill(
                                 Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
                                 with: .color(poiDotColor(poi).opacity(0.85))
@@ -6899,7 +6903,7 @@ private struct ScumLiveMiniRadarView: View {
                     .overlay(Circle().stroke(Color.green.opacity(0.65), lineWidth: 1.1))
                 }
 
-                Text("\(store.settings.currentMapSector) • \(distText)")
+                Text("\(sectorLabel) • \(distText)")
                     .font(.system(size: 8, weight: .bold).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.92))
                     .padding(.horizontal, 6)
@@ -6926,6 +6930,11 @@ private struct ScumGameMapCalibrationOverlay: View {
                 width: gridSide,
                 height: gridSide
             )
+
+            let playerX = store.playerGridX
+            let playerY = store.playerGridY
+            let activeDragStart = dragStart
+            let activeDragCurrent = dragCurrent
 
             ZStack {
                 Color.black.opacity(0.24)
@@ -6961,21 +6970,21 @@ private struct ScumGameMapCalibrationOverlay: View {
                         }
 
                         // Current saved player marker
-                        let px = CGFloat(store.playerGridX / 5.0) * size.width
-                        let py = CGFloat(store.playerGridY / 5.0) * size.height
+                        let px = CGFloat(playerX / 5.0) * size.width
+                        let py = CGFloat(playerY / 5.0) * size.height
                         context.fill(
                             Path(ellipseIn: CGRect(x: px - 4.5, y: py - 4.5, width: 9, height: 9)),
                             with: .color(.green.opacity(0.85))
                         )
 
                         // Live finger tap-and-drag vector along the player's arrow on SCUM Map
-                        if let start = dragStart {
+                        if let start = activeDragStart {
                             let localStart = CGPoint(x: start.x - gridRect.minX, y: start.y - gridRect.minY)
                             context.fill(
                                 Path(ellipseIn: CGRect(x: localStart.x - 5.5, y: localStart.y - 5.5, width: 11, height: 11)),
                                 with: .color(.cyan)
                             )
-                            if let cur = dragCurrent {
+                            if let cur = activeDragCurrent {
                                 let localCur = CGPoint(x: cur.x - gridRect.minX, y: cur.y - gridRect.minY)
                                 let dist = hypot(localCur.x - localStart.x, localCur.y - localStart.y)
                                 if dist >= 10 {
@@ -7344,11 +7353,16 @@ private struct ScumLootRadarOverlay: View {
 
     @ViewBuilder
     private func sectorRouteVectorOverlay(primaryPoi: ScumMapPOI?) -> some View {
+        let playerX = store.playerGridX
+        let playerY = store.playerGridY
+        let preferredNeed = store.settings.preferredLootNeed
+        let headingCalibrated = store.headingCalibrated
+        let headingDeg = store.estimatedHeadingDeg
         Canvas { context, _ in
             // 1. Plot all SCUM POIs as crisp micro-dots (bright for selected category, faint for others)
             for poi in ScumLootIntelligenceDB.pois {
                 let pt = gridToCanvasPoint(gx: poi.gridX, gy: poi.gridY)
-                let matchesNeed = poi.categories.contains(store.settings.preferredLootNeed)
+                let matchesNeed = poi.categories.contains(preferredNeed)
                 let isBest = (poi.id == primaryPoi?.id)
                 let r: CGFloat = isBest ? 3.5 : (matchesNeed ? 2.3 : 1.3)
                 let color: Color = isBest ? .green : (matchesNeed ? .yellow.opacity(0.92) : .white.opacity(0.28))
@@ -7359,9 +7373,9 @@ private struct ScumLootRadarOverlay: View {
             }
 
             // 2. Exact player position + heading cone
-            let start = gridToCanvasPoint(gx: store.playerGridX, gy: store.playerGridY)
-            if store.headingCalibrated {
-                let headRad = (store.estimatedHeadingDeg - 90.0) * .pi / 180.0
+            let start = gridToCanvasPoint(gx: playerX, gy: playerY)
+            if headingCalibrated {
+                let headRad = (headingDeg - 90.0) * .pi / 180.0
                 var cone = Path()
                 cone.move(to: start)
                 cone.addArc(
