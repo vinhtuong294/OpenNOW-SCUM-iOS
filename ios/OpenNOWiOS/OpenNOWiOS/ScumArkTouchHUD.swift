@@ -600,19 +600,51 @@ enum ScumDigitalScopeMode: String, CaseIterable, Identifiable, Codable, Equatabl
     }
 }
 
+enum ScumDetectedObjectKind: String, Codable, Equatable, Sendable {
+    case enemy
+    case lootItem
+}
+
 struct ScumDetectedTarget: Identifiable, Equatable, Sendable {
     let id: Int
+    let kind: ScumDetectedObjectKind
     let boundingBoxNorm: CGRect
     let headPointNorm: CGPoint
     let chestPointNorm: CGPoint
     let confidence: Double
     let estimatedDistanceMeters: Int
+
+    init(
+        id: Int,
+        kind: ScumDetectedObjectKind = .enemy,
+        boundingBoxNorm: CGRect,
+        headPointNorm: CGPoint,
+        chestPointNorm: CGPoint,
+        confidence: Double,
+        estimatedDistanceMeters: Int
+    ) {
+        self.id = id
+        self.kind = kind
+        self.boundingBoxNorm = boundingBoxNorm
+        self.headPointNorm = headPointNorm
+        self.chestPointNorm = chestPointNorm
+        self.confidence = confidence
+        self.estimatedDistanceMeters = estimatedDistanceMeters
+    }
+
+    var directionTag: String {
+        if boundingBoxNorm.midX < 0.38 { return "TRÁI" }
+        if boundingBoxNorm.midX > 0.62 { return "PHẢI" }
+        return "GIỮA"
+    }
 }
 
 final class ScumVisionAimbotSensor: @unchecked Sendable {
     private let lock = NSLock()
     private var enabled = false
     private var scanTargetsActive = false
+    private var fullScreenEnemyScan = false
+    private var scanLootItemsActive = false
     private var fovRadiusNorm: Double = 0.12
     private var scopeZoomFactor: Double = 0.0
     private var minInterval: TimeInterval = 0.028
@@ -621,21 +653,25 @@ final class ScumVisionAimbotSensor: @unchecked Sendable {
     private var latestTargets: [ScumDetectedTarget] = []
     private var latestScopeImage: CGImage?
 
-    var onVisionFrameProcessed: (@Sendable ([ScumDetectedTarget], CGImage?) -> Void)?
+    var onVisionFrameProcessed: (@Sendable ([ScumDetectedTarget]) -> Void)?
 
     func configure(
         scanTargets: Bool,
+        fullScreenEnemyScan: Bool = false,
+        scanLootItems: Bool = false,
         fovRadiusNorm: Double,
         scopeZoomFactor: Double,
         minInterval: TimeInterval = 0.028
     ) {
         lock.lock()
         let wasActive = enabled
-        self.scanTargetsActive = scanTargets
-        self.fovRadiusNorm = min(max(fovRadiusNorm, 0.04), 0.30)
+        self.scanTargetsActive = scanTargets || fullScreenEnemyScan
+        self.fullScreenEnemyScan = fullScreenEnemyScan
+        self.scanLootItemsActive = scanLootItems
+        self.fovRadiusNorm = min(max(fovRadiusNorm, 0.04), 0.35)
         self.scopeZoomFactor = max(0, scopeZoomFactor)
         self.minInterval = max(0.012, minInterval)
-        self.enabled = scanTargets || (scopeZoomFactor > 1.05)
+        self.enabled = self.scanTargetsActive || scanLootItems || (scopeZoomFactor > 1.05)
         if !self.enabled && wasActive {
             self.latestTargets.removeAll(keepingCapacity: true)
             self.latestScopeImage = nil
@@ -670,6 +706,8 @@ final class ScumVisionAimbotSensor: @unchecked Sendable {
         lock.lock()
         let active = enabled
         let doScan = scanTargetsActive
+        let wideScan = fullScreenEnemyScan
+        let doLootScan = scanLootItemsActive
         let fovNorm = fovRadiusNorm
         let zoom = scopeZoomFactor
         let prevAt = lastSampleAt
@@ -708,16 +746,16 @@ final class ScumVisionAimbotSensor: @unchecked Sendable {
             }
         }
 
-        // 1. Center-FOV Silhouette & Motion/Contrast Target Detector (32x24 grid across center combat zone)
+        // 1. Center-FOV or Full-Screen 360° Enemy & Ground Loot Detector
         var detected: [ScumDetectedTarget] = []
         var newGrid: [Float] = []
-        if doScan {
-            let cols = 32
-            let rows = 24
-            let minX = max(0.18, 0.50 - fovNorm * 1.45)
-            let maxX = min(0.82, 0.50 + fovNorm * 1.45)
-            let minY = max(0.15, 0.50 - fovNorm * 1.55)
-            let maxY = min(0.85, 0.50 + fovNorm * 1.55)
+        if doScan || doLootScan {
+            let cols = wideScan ? 40 : 32
+            let rows = wideScan ? 26 : 24
+            let minX = (wideScan || doLootScan) ? 0.08 : max(0.18, 0.50 - fovNorm * 1.45)
+            let maxX = (wideScan || doLootScan) ? 0.92 : min(0.82, 0.50 + fovNorm * 1.45)
+            let minY = (wideScan || doLootScan) ? 0.14 : max(0.15, 0.50 - fovNorm * 1.55)
+            let maxY = (wideScan || doLootScan) ? 0.86 : min(0.85, 0.50 + fovNorm * 1.55)
 
             newGrid.reserveCapacity(cols * rows)
             var borderLumaSum: Float = 0
@@ -750,15 +788,16 @@ final class ScumVisionAimbotSensor: @unchecked Sendable {
             let contrastThreshold = max(24.0, bgStd * 2.15)
             let hasPrev = (oldGrid.count == cols * rows)
 
-            // Mark foreground anomaly cells inside active circular/elliptical FOV
             var mask = [Bool](repeating: false, count: cols * rows)
             for r in 1..<(rows - 1) {
                 let ny = minY + (Double(r) / Double(rows - 1)) * (maxY - minY)
                 for c in 1..<(cols - 1) {
                     let nx = minX + (Double(c) / Double(cols - 1)) * (maxX - minX)
-                    let dx = nx - 0.50
-                    let dy = (ny - 0.50) * 0.85
-                    guard sqrt(dx * dx + dy * dy) <= fovNorm * 1.15 else { continue }
+                    if !wideScan && !doLootScan {
+                        let dx = nx - 0.50
+                        let dy = (ny - 0.50) * 0.85
+                        guard sqrt(dx * dx + dy * dy) <= fovNorm * 1.15 else { continue }
+                    }
 
                     let idx = r * cols + c
                     let lumaDiff = abs(newGrid[idx] - bgMean)
@@ -769,9 +808,9 @@ final class ScumVisionAimbotSensor: @unchecked Sendable {
                 }
             }
 
-            // Connected-component clustering to extract upright human/puppet target bounding boxes
             var visited = [Bool](repeating: false, count: cols * rows)
-            var candidates: [(box: CGRect, score: Double)] = []
+            var enemyCandidates: [(box: CGRect, score: Double)] = []
+            var lootCandidates: [(box: CGRect, score: Double)] = []
 
             for r in 1..<(rows - 1) {
                 for c in 1..<(cols - 1) {
@@ -812,25 +851,37 @@ final class ScumVisionAimbotSensor: @unchecked Sendable {
                     let cellCount = queue.count
                     let spanCols = maxC - minC + 1
                     let spanRows = maxR - minR + 1
-                    // Filter out 1-cell noise specks and huge full-screen walls/trees
-                    guard cellCount >= 3,
-                          cellCount <= (cols * rows) / 3,
-                          spanRows >= 2,
-                          spanCols <= cols - 4 else { continue }
-
                     let x0 = minX + (Double(minC) / Double(cols - 1)) * (maxX - minX)
                     let x1 = minX + (Double(maxC + 1) / Double(cols - 1)) * (maxX - minX)
                     let y0 = minY + (Double(minR) / Double(rows - 1)) * (maxY - minY)
                     let y1 = minY + (Double(maxR + 1) / Double(rows - 1)) * (maxY - minY)
-                    let box = CGRect(x: x0, y: y0, width: max(0.018, x1 - x0), height: max(0.028, y1 - y0))
+                    let box = CGRect(x: x0, y: y0, width: max(0.018, x1 - x0), height: max(0.024, y1 - y0))
                     let distFromCenter = hypot(box.midX - 0.50, box.midY - 0.50)
-                    let conf = min(0.99, max(0.45, Double(peakContrast / 95.0) - distFromCenter * 0.8))
-                    candidates.append((box: box, score: conf - distFromCenter * 1.5))
+
+                    // Ground / Shelf Loot Item (compact bright item pickup in lower half y: 0.44..0.85)
+                    if doLootScan && cellCount >= 2 && cellCount <= 8 && spanRows <= 3 && box.midY >= 0.44 {
+                        let conf = min(0.98, max(0.55, Double(peakContrast / 90.0)))
+                        lootCandidates.append((box: box, score: conf - distFromCenter * 0.5))
+                        continue
+                    }
+
+                    guard doScan,
+                          cellCount >= 3,
+                          cellCount <= (cols * rows) / 3,
+                          spanRows >= 2,
+                          spanCols <= cols - 4 else { continue }
+
+                    if !wideScan && distFromCenter > fovNorm * 1.20 {
+                        continue
+                    }
+                    let conf = min(0.99, max(0.45, Double(peakContrast / 95.0) - distFromCenter * 0.45))
+                    enemyCandidates.append((box: box, score: conf - distFromCenter * 1.1))
                 }
             }
 
-            candidates.sort { $0.score > $1.score }
-            for (idx, item) in candidates.prefix(3).enumerated() {
+            enemyCandidates.sort { $0.score > $1.score }
+            let maxEnemies = wideScan ? 5 : 3
+            for (idx, item) in enemyCandidates.prefix(maxEnemies).enumerated() {
                 let b = item.box
                 let headPt = CGPoint(x: b.midX, y: b.minY + b.height * 0.20)
                 let chestPt = CGPoint(x: b.midX, y: b.minY + b.height * 0.42)
@@ -839,10 +890,29 @@ final class ScumVisionAimbotSensor: @unchecked Sendable {
                 detected.append(
                     ScumDetectedTarget(
                         id: idx + 1,
+                        kind: .enemy,
                         boundingBoxNorm: b,
                         headPointNorm: headPt,
                         chestPointNorm: chestPt,
                         confidence: clampedConf,
+                        estimatedDistanceMeters: estMeters
+                    )
+                )
+            }
+
+            lootCandidates.sort { $0.score > $1.score }
+            for (idx, item) in lootCandidates.prefix(4).enumerated() {
+                let b = item.box
+                let centerPt = CGPoint(x: b.midX, y: b.midY)
+                let estMeters = min(max(Int((3.5 / max(b.height, 0.015)).rounded()), 1), 25)
+                detected.append(
+                    ScumDetectedTarget(
+                        id: 100 + idx,
+                        kind: .lootItem,
+                        boundingBoxNorm: b,
+                        headPointNorm: centerPt,
+                        chestPointNorm: centerPt,
+                        confidence: min(0.98, max(0.55, item.score + 0.20)),
                         estimatedDistanceMeters: estMeters
                     )
                 )
@@ -899,7 +969,7 @@ final class ScumVisionAimbotSensor: @unchecked Sendable {
         let callback = onVisionFrameProcessed
         lock.unlock()
 
-        callback?(detected, scopeImg)
+        callback?(detected)
     }
 }
 
@@ -2178,6 +2248,8 @@ struct ScumArkSettings: Codable, Equatable {
     var hackCrosshairStyle: ScumLaserCrosshairStyle = .off
     var hackDigitalScopeMode: ScumDigitalScopeMode = .off
     var hackAutoSpamFEnabled: Bool = false
+    var hackFullScreenEnemyTracer: Bool = false
+    var hackLootItemEspEnabled: Bool = false
 
     init() {}
 
@@ -2235,6 +2307,8 @@ struct ScumArkSettings: Codable, Equatable {
         hackCrosshairStyle = try c.decodeIfPresent(ScumLaserCrosshairStyle.self, forKey: .hackCrosshairStyle) ?? .off
         hackDigitalScopeMode = try c.decodeIfPresent(ScumDigitalScopeMode.self, forKey: .hackDigitalScopeMode) ?? .off
         hackAutoSpamFEnabled = try c.decodeIfPresent(Bool.self, forKey: .hackAutoSpamFEnabled) ?? false
+        hackFullScreenEnemyTracer = try c.decodeIfPresent(Bool.self, forKey: .hackFullScreenEnemyTracer) ?? false
+        hackLootItemEspEnabled = try c.decodeIfPresent(Bool.self, forKey: .hackLootItemEspEnabled) ?? false
     }
 
     func position(for id: ScumHudButtonID) -> ScumNormalizedPoint {
@@ -2357,6 +2431,8 @@ final class ScumArkHudStore: ObservableObject {
     var activeHackCount: Int {
         var count = 0
         if settings.hackEspEnabled { count += 1 }
+        if settings.hackFullScreenEnemyTracer { count += 1 }
+        if settings.hackLootItemEspEnabled { count += 1 }
         if settings.hackAimbotEnabled { count += 1 }
         if settings.hackTriggerbotEnabled { count += 1 }
         if settings.hackNoRecoilEnabled { count += 1 }
@@ -2402,14 +2478,14 @@ final class ScumArkHudStore: ObservableObject {
                 self.returnToFpsWithoutKey()
             }
         }
-        aimbotVisionSensor.onVisionFrameProcessed = { [weak self] targets, scopeImg in
+        aimbotVisionSensor.onVisionFrameProcessed = { [weak self] targets in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 if self.detectedTargets != targets {
                     self.detectedTargets = targets
                 }
                 if self.settings.hackDigitalScopeMode != .off {
-                    self.digitalScopeCGImage = scopeImg
+                    self.digitalScopeCGImage = self.aimbotVisionSensor.currentScopeImage()
                 } else if self.digitalScopeCGImage != nil {
                     self.digitalScopeCGImage = nil
                 }
@@ -3564,7 +3640,7 @@ final class ScumArkHudStore: ObservableObject {
         showSettingsSheet = false
         showChatSheet = false
         showExtraDrawer = false
-        vipHackTab = min(max(tab, 0), 3)
+        vipHackTab = min(max(tab, 0), 4)
         showVipHackSheet = true
     }
 
@@ -3580,6 +3656,8 @@ final class ScumArkHudStore: ObservableObject {
 
     func applyFullPvpHackCombo() {
         settings.hackEspEnabled = true
+        settings.hackFullScreenEnemyTracer = true
+        settings.hackLootItemEspEnabled = true
         settings.hackAimbotEnabled = true
         settings.hackAimbotActivation = .adsOrFire
         settings.hackAimbotBone = .head
@@ -3594,11 +3672,13 @@ final class ScumArkHudStore: ObservableObject {
         }
         settings.hackAutoSpamFEnabled = true
         saveSettings()
-        showToast("Đã bật Full Combo Hack PvP SCUM")
+        showToast("Đã bật Full Combo Hack PvP + Quét Địch & Đồ")
     }
 
     func disableAllHacks() {
         settings.hackEspEnabled = false
+        settings.hackFullScreenEnemyTracer = false
+        settings.hackLootItemEspEnabled = false
         settings.hackAimbotEnabled = false
         settings.hackTriggerbotEnabled = false
         settings.hackNoRecoilEnabled = false
@@ -3611,6 +3691,64 @@ final class ScumArkHudStore: ObservableObject {
         digitalScopeCGImage = nil
         saveSettings()
         showToast("Đã tắt toàn bộ Hack")
+    }
+
+    /// Works on ALL servers (including Official Online PvP): rapidly pulses F and sweeps double-clicks
+    /// down SCUM's left VICINITY loot column (`x: 0.12..0.18, y: 0.22..0.76`) to vacuum nearby items into backpack!
+    func triggerAutoLootVicinitySweep() {
+        showVipHackSheet = false
+        dispatcher.tapKey(.f)
+        let openedHere = (overlayMode == .fps)
+        if openedHere {
+            triggerInventoryTab(ignoreDebounce: true)
+        }
+        let rows: [CGFloat] = [0.22, 0.30, 0.38, 0.46, 0.54, 0.62, 0.70, 0.78]
+        for (idx, ny) in rows.enumerated() {
+            let delay = (openedHere ? 0.14 : 0.02) + Double(idx) * 0.045
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self else { return }
+                let normPt = CGPoint(x: 0.13, y: ny)
+                let streamPt = CGPoint(x: normPt.x * 1920.0, y: normPt.y * 1080.0)
+                self.dispatcher.anchorAndTeleportCursor(to: streamPt, normalizedPoint: normPt)
+                self.dispatcher.doubleTapMouse(1)
+            }
+        }
+        showToast("Đang tự động gom sạch đồ quanh người (Vicinity)")
+    }
+
+    /// Executes 1 or more SCUM `#SpawnItem` / `#SpawnVehicle` / `#ShowOtherPlayerInfo` / `#Teleport` commands via chat (`T`).
+    func executeScumAdminCommands(_ commands: [String], label: String) {
+        guard !commands.isEmpty else { return }
+        showVipHackSheet = false
+        for (index, cmd) in commands.enumerated() {
+            let delay = Double(index) * 0.42
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.dispatcher.sendChatMessage(cmd)
+            }
+        }
+        showToast("Đã nạp lệnh Hack: \(label)")
+    }
+
+    /// Converts the currently pinned Loot POI (or nearest POI) from 0..5 grid space into SCUM Unreal world coordinates (`#Teleport X Y 0`).
+    func teleportToPinnedOrNearestLoot() {
+        let targetPoi: ScumMapPOI
+        if let pinned = pinnedLootWaypoint?.poi {
+            targetPoi = pinned
+        } else if let nearest = ScumLootIntelligenceDB.nearestPOIs(
+            fromGridX: playerGridX,
+            gridY: playerGridY,
+            category: settings.preferredLootNeed,
+            limit: 1
+        ).first?.poi {
+            targetPoi = nearest
+        } else {
+            return
+        }
+        // SCUM 15.2km x 15.2km island world coordinate mapping (cm/m scale centered around B2)
+        let worldX = Int(((2.50 - targetPoi.gridX) * 304_000.0).rounded())
+        let worldY = Int(((2.50 - targetPoi.gridY) * 304_000.0).rounded())
+        setPlayerPosition(gridX: targetPoi.gridX, gridY: targetPoi.gridY, showFeedback: false)
+        executeScumAdminCommands(["#Teleport \(worldX) \(worldY) 0"], label: "Dịch chuyển tới \(targetPoi.shortLabel)")
     }
 
     func setCombatFireHeld(_ held: Bool) {
@@ -3655,17 +3793,20 @@ final class ScumArkHudStore: ObservableObject {
 
     func syncHackEngineState() {
         let inFps = isEnabled && overlayMode == .fps && !isDrivingMode && !isEditingLayout
-        let needVisionTargets = inFps && (settings.hackEspEnabled || settings.hackAimbotEnabled || settings.hackTriggerbotEnabled)
+        let needVisionTargets = inFps && (settings.hackEspEnabled || settings.hackFullScreenEnemyTracer || settings.hackAimbotEnabled || settings.hackTriggerbotEnabled)
+        let needLootScan = inFps && settings.hackLootItemEspEnabled
         let activeScopeZoom: Double = (inFps && settings.hackDigitalScopeMode.isActive(isAdsActive: isAdsActive))
             ? settings.hackDigitalScopeMode.zoomFactor
             : 0.0
         let fovNorm = min(max(settings.hackAimbotFovPt / 750.0, 0.045), 0.25)
         aimbotVisionSensor.configure(
             scanTargets: needVisionTargets,
+            fullScreenEnemyScan: inFps && settings.hackFullScreenEnemyTracer,
+            scanLootItems: needLootScan,
             fovRadiusNorm: fovNorm,
             scopeZoomFactor: activeScopeZoom
         )
-        if !needVisionTargets && !detectedTargets.isEmpty {
+        if !needVisionTargets && !needLootScan && !detectedTargets.isEmpty {
             detectedTargets.removeAll()
         }
         if activeScopeZoom <= 1.05 && digitalScopeCGImage != nil {
@@ -3737,8 +3878,8 @@ final class ScumArkHudStore: ObservableObject {
             totalDy += rDy
         }
 
-        // 4. 60Hz Computer-Vision AI Aimbot & Triggerbot
-        let currentTargets = detectedTargets.isEmpty ? aimbotVisionSensor.currentTargets() : detectedTargets
+        // 4. 60Hz Computer-Vision AI Aimbot & Triggerbot (locks strictly onto enemy targets, never loot items)
+        let currentTargets = (detectedTargets.isEmpty ? aimbotVisionSensor.currentTargets() : detectedTargets).filter { $0.kind == .enemy }
         if let primary = currentTargets.first {
             let targetPt = (settings.hackAimbotBone == .head) ? primary.headPointNorm : primary.chestPointNorm
             let errX = Double(targetPt.x) - 0.50
@@ -7778,6 +7919,8 @@ private struct ScumCombatHackLiveOverlay: View {
     var body: some View {
         let notchSafe = store.settings.notchSafeFullScreen
         let espOn = store.settings.hackEspEnabled
+        let fullTracerOn = store.settings.hackFullScreenEnemyTracer
+        let lootEspOn = store.settings.hackLootItemEspEnabled
         let aimbotOn = store.settings.hackAimbotEnabled
         let triggerOn = store.settings.hackTriggerbotEnabled
         let bone = store.settings.hackAimbotBone
@@ -7798,15 +7941,16 @@ private struct ScumCombatHackLiveOverlay: View {
             let centerY = activeH * 0.50
 
             ZStack {
-                // 1. High-Speed Canvas for FOV Circle, Real-Time ESP Bounding Boxes, Bone Snaplines & Laser Reticles
-                if espOn || aimbotOn || triggerOn || crosshair != .off {
+                // 1. High-Speed Canvas for FOV Circle, Real-Time ESP Bounding Boxes, Enemy Tracers, Ground Loot ESP & Laser Reticles
+                if espOn || fullTracerOn || lootEspOn || aimbotOn || triggerOn || crosshair != .off {
                     Canvas { context, _ in
                         let center = CGPoint(x: centerX, y: centerY)
+                        let bottomAnchor = CGPoint(x: centerX, y: activeH - 18)
 
                         // A. Aimbot FOV Ring
                         if aimbotOn {
                             let fovRect = CGRect(x: centerX - fovPt, y: centerY - fovPt, width: fovPt * 2, height: fovPt * 2)
-                            let locked = !targets.isEmpty
+                            let locked = targets.contains { $0.kind == .enemy }
                             let ringColor: Color = locked ? .green.opacity(0.78) : .red.opacity(0.45)
                             context.stroke(
                                 Path(ellipseIn: fovRect),
@@ -7815,11 +7959,43 @@ private struct ScumCombatHackLiveOverlay: View {
                             )
                         }
 
-                        // B. ESP Target Bounding Boxes, Bone Markers & Snaplines
-                        if espOn || aimbotOn {
-                            for (index, target) in targets.enumerated() {
-                                let isPrimary = (index == 0)
+                        // B. ESP Enemy Bounding Boxes, Directional Snapline Tracers & Ground Loot Item Markers
+                        if espOn || fullTracerOn || lootEspOn || aimbotOn {
+                            var enemyRank = 0
+                            for target in targets {
                                 let b = target.boundingBoxNorm
+                                if target.kind == .lootItem {
+                                    guard lootEspOn else { continue }
+                                    let rect = CGRect(
+                                        x: leftCut + b.minX * activeW,
+                                        y: b.minY * activeH,
+                                        width: max(16, b.width * activeW),
+                                        height: max(14, b.height * activeH)
+                                    )
+                                    context.stroke(Path(rect.insetBy(dx: -0.8, dy: -0.8)), with: .color(.black.opacity(0.85)), lineWidth: 2.0)
+                                    context.stroke(Path(rect), with: .color(.cyan.opacity(0.95)), lineWidth: 1.2)
+                                    let tagText = "ĐỒ LOOT \(target.estimatedDistanceMeters)m"
+                                    let tagW = max(54, CGFloat(tagText.count) * 4.5 + 8)
+                                    let tagH: CGFloat = 12
+                                    let tagRect = CGRect(
+                                        x: min(max(rect.midX - tagW / 2, leftCut + 4), leftCut + activeW - tagW - 4),
+                                        y: max(8, rect.minY - tagH - 2),
+                                        width: tagW,
+                                        height: tagH
+                                    )
+                                    let tagPath = Path(roundedRect: tagRect, cornerRadius: 3.5)
+                                    context.fill(tagPath, with: .color(.black.opacity(0.80)))
+                                    context.stroke(tagPath, with: .color(.cyan.opacity(0.90)), lineWidth: 0.75)
+                                    context.draw(
+                                        Text(tagText).font(.system(size: 7, weight: .heavy)).foregroundColor(.cyan),
+                                        at: CGPoint(x: tagRect.midX, y: tagRect.midY)
+                                    )
+                                    continue
+                                }
+
+                                guard espOn || fullTracerOn || aimbotOn else { continue }
+                                let isPrimary = (enemyRank == 0)
+                                enemyRank += 1
                                 let rect = CGRect(
                                     x: leftCut + b.minX * activeW,
                                     y: b.minY * activeH,
@@ -7832,12 +8008,19 @@ private struct ScumCombatHackLiveOverlay: View {
                                 context.stroke(Path(rect.insetBy(dx: -0.8, dy: -0.8)), with: .color(.black.opacity(0.82)), lineWidth: 2.2)
                                 context.stroke(Path(rect), with: .color(boxColor.opacity(0.92)), lineWidth: isPrimary ? 1.5 : 1.1)
 
-                                // Snapline from center crosshair to locked bone on primary target
                                 let boneNorm = (bone == .head) ? target.headPointNorm : target.chestPointNorm
                                 let bonePt = CGPoint(
                                     x: leftCut + boneNorm.x * activeW,
                                     y: boneNorm.y * activeH
                                 )
+
+                                // Full-Screen Enemy Tracer Line (from bottom-center radar anchor to enemy feet, or crosshair to bone)
+                                if fullTracerOn {
+                                    var tracerPath = Path()
+                                    tracerPath.move(to: bottomAnchor)
+                                    tracerPath.addLine(to: CGPoint(x: rect.midX, y: rect.maxY))
+                                    context.stroke(tracerPath, with: .color(boxColor.opacity(0.72)), lineWidth: isPrimary ? 1.3 : 1.0)
+                                }
                                 if isPrimary && aimbotOn {
                                     var snapPath = Path()
                                     snapPath.move(to: center)
@@ -7851,9 +8034,10 @@ private struct ScumCombatHackLiveOverlay: View {
                                 context.fill(Path(ellipseIn: boneRect), with: .color(.yellow))
                                 context.stroke(Path(ellipseIn: boneRect.insetBy(dx: -0.8, dy: -0.8)), with: .color(.black), lineWidth: 1.0)
 
-                                // Distance & Confidence Pill above ESP Box
-                                let labelText = "ĐỊCH \(target.estimatedDistanceMeters)m • \(Int((target.confidence * 100).rounded()))%"
-                                let pillW = max(66, CGFloat(labelText.count) * 4.7 + 10)
+                                // Direction, Distance & Confidence Pill above ESP Box
+                                let dirPrefix = fullTracerOn ? "ĐỊCH \(target.directionTag)" : "ĐỊCH"
+                                let labelText = "\(dirPrefix) \(target.estimatedDistanceMeters)m • \(Int((target.confidence * 100).rounded()))%"
+                                let pillW = max(68, CGFloat(labelText.count) * 4.6 + 10)
                                 let pillH: CGFloat = 13
                                 let pillRect = CGRect(
                                     x: min(max(rect.midX - pillW / 2, leftCut + 4), leftCut + activeW - pillW - 4),
@@ -7904,8 +8088,9 @@ private struct ScumCombatHackLiveOverlay: View {
                             sPath.addLine(to: CGPoint(x: centerX + 12, y: centerY))
                             sPath.move(to: CGPoint(x: centerX, y: centerY + 3))
                             sPath.addLine(to: CGPoint(x: centerX, y: centerY + 26))
-                            for dropY in [9.0, 16.0, 23.0] {
-                                let tickW: CGFloat = dropY == 16.0 ? 5.0 : 3.2
+                            let dropTicks: [CGFloat] = [9.0, 16.0, 23.0]
+                            for dropY in dropTicks {
+                                let tickW: CGFloat = (dropY == 16.0) ? 5.0 : 3.2
                                 sPath.move(to: CGPoint(x: centerX - tickW, y: centerY + dropY))
                                 sPath.addLine(to: CGPoint(x: centerX + tickW, y: centerY + dropY))
                             }
@@ -7980,7 +8165,8 @@ private struct ScumVipHackOverlay: View {
         "Aimbot & ESP",
         "Kìm Tâm & Bắn",
         "Sáng Đêm & Ngắm",
-        "Tiện Ích Hack"
+        "Tiện Ích Loot",
+        "Spawn Đồ & Admin"
     ]
 
     var body: some View {
@@ -8074,8 +8260,10 @@ private struct ScumVipHackOverlay: View {
                             noRecoilRapidFireTabContent
                         case 2:
                             nightVisionScopeTabContent
-                        default:
+                        case 3:
                             utilityMacroTabContent
+                        default:
+                            adminItemSpawnerTabContent
                         }
                     }
                     .padding(.vertical, 2)
@@ -8097,10 +8285,28 @@ private struct ScumVipHackOverlay: View {
         VStack(alignment: .leading, spacing: 7) {
             hackToggleRow(
                 title: "ESP Khung Địch & Khoảng Cách (CVPixelBuffer Vision)",
-                subtitle: "Tự động đóng khung mục tiêu, chấm đầu/ngực và báo cự ly mét trong vùng tâm",
+                subtitle: "Tự động đóng khung mục tiêu, chấm đầu/ngực và báo cự ly mét",
                 isOn: Binding(
                     get: { store.settings.hackEspEnabled },
                     set: { store.settings.hackEspEnabled = $0; store.saveSettings() }
+                )
+            )
+
+            hackToggleRow(
+                title: "ESP Đường Kẻ Chỉ Vị Trí Địch Toàn Màn Hình (360° Tracer)",
+                subtitle: "Quét toàn bộ màn hình, kẻ đường chỉ hướng Trái/Phải/Giữa tới từng tên địch trong bụi rậm",
+                isOn: Binding(
+                    get: { store.settings.hackFullScreenEnemyTracer },
+                    set: { store.settings.hackFullScreenEnemyTracer = $0; store.saveSettings() }
+                )
+            )
+
+            hackToggleRow(
+                title: "ESP Soi Đồ Loot Dưới Đất & Trên Kệ (Đánh Dấu Vật Phẩm)",
+                subtitle: "Tự động đóng khung xanh ĐỒ LOOT cho súng, đạn, tua-vít, thuốc rơi trên sàn tối",
+                isOn: Binding(
+                    get: { store.settings.hackLootItemEspEnabled },
+                    set: { store.settings.hackLootItemEspEnabled = $0; store.saveSettings() }
                 )
             )
 
@@ -8354,6 +8560,18 @@ private struct ScumVipHackOverlay: View {
                 )
             )
 
+            Button {
+                store.triggerAutoLootVicinitySweep()
+            } label: {
+                Text("Auto Gom Sạch Đồ Quanh Người Vào Balo (1-Chạm Quét Vicinity)")
+                    .font(.system(size: 10, weight: .heavy))
+                    .foregroundStyle(.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(Color.cyan, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
             HStack(spacing: 8) {
                 Button {
                     store.showVipHackSheet = false
@@ -8382,6 +8600,139 @@ private struct ScumVipHackOverlay: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    private var adminItemSpawnerTabContent: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("Lệnh Hack Server Riêng / Chơi Đơn (Tự động mở Chat T & nạp lệnh #SpawnItem / #Teleport):")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.78))
+
+            // 1. Wallhack Player Locations, GodMode, Immortality & Teleport
+            HStack(spacing: 5) {
+                adminCmdButton("Hiện Mọi Địch Trên Map", tint: .red) {
+                    store.executeScumAdminCommands(
+                        ["#ShowOtherPlayerInfo true", "#ShowNameplates true"],
+                        label: "Hiện vị trí & tên toàn bộ người chơi"
+                    )
+                }
+                adminCmdButton("Bất Tử Không Chết", tint: .green) {
+                    store.executeScumAdminCommands(
+                        ["#SetImmortality true", "#SetGodMode true"],
+                        label: "Bất tử & Xây nhà không tốn đồ"
+                    )
+                }
+                adminCmdButton("Bay Tới Điểm Loot", tint: .cyan) {
+                    store.teleportToPinnedOrNearestLoot()
+                }
+            }
+
+            Text("Hack Vũ Khí, Đạn, Kính Đêm & Giáp Quân Đội (Rớt ngay dưới chân):")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.yellow)
+
+            HStack(spacing: 5) {
+                adminCmdButton("Combo AK-47 + Đạn", tint: .orange) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnItem Weapon_AK47 1", "#SpawnItem Magazine_AK47 3", "#SpawnItem Cal_7_62x39mm_Ammobox 3"],
+                        label: "Combo AK-47 + 3 băng + đạn"
+                    )
+                }
+                adminCmdButton("Combo M16A4 + Đạn", tint: .orange) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnItem Weapon_M16A4 1", "#SpawnItem Magazine_M16 3", "#SpawnItem Cal_5_56x45mm_Ammobox 3"],
+                        label: "Combo M16A4 + 3 băng + đạn"
+                    )
+                }
+                adminCmdButton("Súng Tỉa SVD + Ngắm", tint: .orange) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnItem Weapon_SVD_Dragunov 1", "#SpawnItem Magazine_SVD_Dragunov 3", "#SpawnItem WeaponScope_POSP 1"],
+                        label: "Súng tỉa SVD + Ống ngắm"
+                    )
+                }
+            }
+
+            HStack(spacing: 5) {
+                adminCmdButton("Súng Tỉa M82 .50BMG", tint: .red) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnItem Weapon_M82A1_Black 1", "#SpawnItem Magazine_M82A1 3", "#SpawnItem Cal_50BMG_Ammobox 3"],
+                        label: "Súng tỉa hạng nặng M82A1"
+                    )
+                }
+                adminCmdButton("Kính Đêm Quân Đội NVG", tint: .green) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnItem Night_Vision_Goggles_01 1"],
+                        label: "Kính nhìn đêm NVG"
+                    )
+                }
+                adminCmdButton("Giáp Nặng + Balo To", tint: .mint) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnItem Backpack_02_01 1", "#SpawnItem Bulletproof_Vest_04_01 1", "#SpawnItem Military_Helmet_01_01 1"],
+                        label: "Giáp chống đạn + Mũ + Balo Quân sự"
+                    )
+                }
+            }
+
+            Text("Hack Đồ Phá Khóa, Bom C4, Y Tế & Gọi Xe Cộ:")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.cyan)
+
+            HStack(spacing: 5) {
+                adminCmdButton("Tua-vít Đỏ + Ghim Vàng", tint: .yellow) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnItem Screwdriver 3", "#SpawnItem Lockpick_Advanced_Item 5"],
+                        label: "3 Tua-vít đỏ + 5 Bó ghim cậy khóa"
+                    )
+                }
+                adminCmdButton("3 Quả Bom C4 Phá Base", tint: .red) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnItem C4 3"],
+                        label: "3 quả bom C4 hoàn chỉnh"
+                    )
+                }
+                adminCmdButton("Túi Cứu Thương + Thuốc", tint: .pink) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnItem Emergency_Bandage_Big 3", "#SpawnItem Antibiotics_01 2", "#SpawnItem Painkillers_01 2"],
+                        label: "Bộ băng cấp cứu + Kháng sinh"
+                    )
+                }
+            }
+
+            HStack(spacing: 5) {
+                adminCmdButton("Gọi Xe Địa Hình Laika", tint: .cyan) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnVehicle BPC_Laika"],
+                        label: "Xe địa hình Laika"
+                    )
+                }
+                adminCmdButton("Gọi Xe Bán Tải Rager", tint: .cyan) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnVehicle BPC_Rager"],
+                        label: "Xe bán tải Rager"
+                    )
+                }
+                adminCmdButton("Gọi Mô-tô Dirtbike", tint: .cyan) {
+                    store.executeScumAdminCommands(
+                        ["#SpawnVehicle BPC_Dirtbike"],
+                        label: "Mô-tô địa hình Dirtbike"
+                    )
+                }
+            }
+        }
+    }
+
+    private func adminCmdButton(_ title: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 8.5, weight: .heavy))
+                .foregroundStyle(.black)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6.5)
+                .background(tint, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private func hackToggleRow(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {

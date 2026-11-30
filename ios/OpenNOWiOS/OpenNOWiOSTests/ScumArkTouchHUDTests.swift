@@ -1344,13 +1344,28 @@ final class ScumArkTouchHUDTests: XCTestCase {
             s.detectedTargets = [
                 ScumDetectedTarget(
                     id: 1,
+                    kind: .enemy,
                     boundingBoxNorm: CGRect(x: 0.525, y: 0.39, width: 0.048, height: 0.16),
                     headPointNorm: CGPoint(x: 0.549, y: 0.422),
                     chestPointNorm: CGPoint(x: 0.549, y: 0.457),
                     confidence: 0.96,
                     estimatedDistanceMeters: 38
+                ),
+                ScumDetectedTarget(
+                    id: 100,
+                    kind: .lootItem,
+                    boundingBoxNorm: CGRect(x: 0.34, y: 0.68, width: 0.032, height: 0.042),
+                    headPointNorm: CGPoint(x: 0.356, y: 0.701),
+                    chestPointNorm: CGPoint(x: 0.356, y: 0.701),
+                    confidence: 0.91,
+                    estimatedDistanceMeters: 4
                 )
             ]
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "26-vip-hack-spawn-items-tab.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.applyFullPvpHackCombo()
+            s.openVipHackSheet(tab: 4)
             s.toastText = nil
         }
     }
