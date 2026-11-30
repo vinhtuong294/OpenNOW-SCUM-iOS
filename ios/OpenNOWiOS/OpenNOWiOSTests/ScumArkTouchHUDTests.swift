@@ -1316,10 +1316,9 @@ final class ScumArkTouchHUDTests: XCTestCase {
             s.isEditingLayout = true
             s.toastText = nil
         }
-        try await renderScenario(filename: "21-map-gps-calibration.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
-            s.setPlayerPosition(gridX: 1.62, gridY: 2.45, headingDeg: 40, showFeedback: false)
+        try await renderScenario(filename: "21-map-live-poi-all.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
             s.overlayMode = .map
-            s.isCalibratingOnGameMap = true
+            s.mapPoiFilter = .all
             s.toastText = nil
         }
         try await renderScenario(filename: "22-fps-loot-arrived-banner.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
@@ -1327,6 +1326,11 @@ final class ScumArkTouchHUDTests: XCTestCase {
             if let policeC3 = ScumLootIntelligenceDB.pois.first(where: { $0.id == "police_c3" }) {
                 s.pinLootRoute(ScumLootIntelligenceDB.route(fromGridX: 1.45, gridY: 1.58, to: policeC3))
             }
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "23-map-live-poi-guns.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.overlayMode = .map
+            s.mapPoiFilter = .policeGuns
             s.toastText = nil
         }
     }
@@ -2157,6 +2161,12 @@ final class ScumArkTouchHUDTests: XCTestCase {
         let nextPoiId = store.pinnedLootWaypoint?.poi.id
         XCTAssertNotNil(nextPoiId)
         XCTAssertNotEqual(nextPoiId, firstPoiId, "pinNextNearestLootStop must advance to the next distinct nearest POI")
+
+        // 5. Direct Map (M) POI overlay filters & concise short labels (zero overlap, zero emojis)
+        XCTAssertTrue(ScumLootIntelligenceDB.pois.allSatisfy { !$0.shortLabel.isEmpty && $0.shortLabel.count <= 14 })
+        XCTAssertEqual(ScumLootIntelligenceDB.pois.filter { ScumMapOverlayFilter.traders.matches($0) }.count, 4)
+        XCTAssertGreaterThanOrEqual(ScumLootIntelligenceDB.pois.filter { ScumMapOverlayFilter.policeGuns.matches($0) }.count, 8)
+        XCTAssertTrue(ScumLootIntelligenceDB.pois.filter { ScumMapOverlayFilter.hidden.matches($0) }.isEmpty)
 
         store.releaseAllInputs()
         try assertAllPacketsValidForNativeNVST(sink.packets)

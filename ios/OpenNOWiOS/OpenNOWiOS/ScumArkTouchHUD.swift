@@ -1195,15 +1195,95 @@ struct ScumBuildingLootGuide: Identifiable {
     }
 }
 
+enum ScumMapOverlayFilter: String, CaseIterable, Identifiable, Codable {
+    case all
+    case policeGuns
+    case military
+    case medical
+    case toolsVehicles
+    case traders
+    case hidden
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .all:           return "Tất cả"
+        case .policeGuns:    return "Súng CS"
+        case .military:      return "Quân sự"
+        case .medical:       return "Thuốc/BV"
+        case .toolsVehicles: return "Gara/Xe"
+        case .traders:       return "Chợ"
+        case .hidden:        return "Ẩn chấm"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .all:           return .white
+        case .policeGuns:    return .orange
+        case .military:      return .red
+        case .medical:       return .pink
+        case .toolsVehicles: return .cyan
+        case .traders:       return .green
+        case .hidden:        return .gray
+        }
+    }
+
+    func matches(_ poi: ScumMapPOI) -> Bool {
+        switch self {
+        case .all:           return true
+        case .policeGuns:    return poi.categories.contains(.policeEarlyGuns) || poi.categories.contains(.sniperHunting)
+        case .military:      return poi.categories.contains(.militaryEndgame) || poi.categories.contains(.highTierSpecial)
+        case .medical:       return poi.categories.contains(.medicalMeds)
+        case .toolsVehicles: return poi.categories.contains(.lockpickTools) || poi.categories.contains(.vehiclePartsFuel)
+        case .traders:       return poi.categories.contains(.traderSafeZone)
+        case .hidden:        return false
+        }
+    }
+}
+
 struct ScumMapPOI: Identifiable, Equatable {
     let id: String
     let name: String
+    let shortLabel: String
     let sector: String // e.g. "B4", "D4", "C0"
     let gridX: Double  // 0.0 (West col '4') ... 5.0 (East col '0')
     let gridY: Double  // 0.0 (North row 'D') ... 5.0 (South row 'Z')
     let categories: [ScumLootNeedCategory]
     let lootSummary: String
     let dangerHint: String
+
+    init(
+        id: String,
+        name: String,
+        shortLabel: String = "",
+        sector: String,
+        gridX: Double,
+        gridY: Double,
+        categories: [ScumLootNeedCategory],
+        lootSummary: String,
+        dangerHint: String
+    ) {
+        self.id = id
+        self.name = name
+        self.shortLabel = shortLabel.isEmpty ? sector : shortLabel
+        self.sector = sector
+        self.gridX = gridX
+        self.gridY = gridY
+        self.categories = categories
+        self.lootSummary = lootSummary
+        self.dangerHint = dangerHint
+    }
+
+    var mapDotColor: Color {
+        if categories.contains(.traderSafeZone) { return .green }
+        if categories.contains(.militaryEndgame) || categories.contains(.highTierSpecial) { return .red }
+        if categories.contains(.policeEarlyGuns) { return .orange }
+        if categories.contains(.medicalMeds) { return .pink }
+        if categories.contains(.sniperHunting) { return .yellow }
+        return .cyan
+    }
 }
 
 struct ScumLootRouteResult: Identifiable, Equatable {
@@ -1418,148 +1498,148 @@ enum ScumLootIntelligenceDB {
     ]
 
     static let pois: [ScumMapPOI] = [
-        // Trader Safe Zones (4/4 Official Outposts)
-        ScumMapPOI(id: "trader_b4", name: "Chợ An Toàn Outpost B4 (Đảo Preko)", sector: "B4", gridX: 0.45, gridY: 2.35,
+        // Trader Safe Zones (4/4 Official Outposts — calibrated directly against live SCUM Map M!)
+        ScumMapPOI(id: "trader_b4", name: "Chợ An Toàn Outpost B4 (Đảo Preko)", shortLabel: "Chợ B4", sector: "B4", gridX: 0.17, gridY: 2.77,
                    categories: [.traderSafeZone, .vehiclePartsFuel, .medicalMeds],
                    lootSummary: "Mua bán Súng, Đạn, Xe hơi, Thuốc, Tua-vít • Có ATM & Bác sĩ",
                    dangerHint: "KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
-        ScumMapPOI(id: "trader_c2", name: "Chợ An Toàn Outpost C2 (Trung Tâm Bắc)", sector: "C2", gridX: 2.55, gridY: 1.45,
+        ScumMapPOI(id: "trader_c2", name: "Chợ An Toàn Outpost C2 (Trung Tâm Bắc)", shortLabel: "Chợ C2", sector: "C2", gridX: 2.51, gridY: 1.12,
                    categories: [.traderSafeZone, .vehiclePartsFuel, .medicalMeds],
                    lootSummary: "Mua bán Súng quân sự, Giáp, Xe máy/Ô tô, Nhu yếu phẩm",
                    dangerHint: "KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
-        ScumMapPOI(id: "trader_a0", name: "Chợ An Toàn Outpost A0 (Đông Nam)", sector: "A0", gridX: 4.45, gridY: 3.55,
+        ScumMapPOI(id: "trader_a0", name: "Chợ An Toàn Outpost A0 (Đông Nam)", shortLabel: "Chợ A0", sector: "A0", gridX: 4.02, gridY: 3.85,
                    categories: [.traderSafeZone, .vehiclePartsFuel, .medicalMeds],
                    lootSummary: "Mua bán Vũ khí, Xe, Thuyền ca-nô, Xăng & Thuốc y tế",
                    dangerHint: "KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
-        ScumMapPOI(id: "trader_z3", name: "Chợ An Toàn Outpost Z3 (Bờ Biển Nam)", sector: "Z3", gridX: 1.55, gridY: 4.30,
+        ScumMapPOI(id: "trader_z3", name: "Chợ An Toàn Outpost Z3 (Bờ Biển Nam)", shortLabel: "Chợ Z3", sector: "Z3", gridX: 2.02, gridY: 4.24,
                    categories: [.traderSafeZone, .vehiclePartsFuel],
                    lootSummary: "Mua bán Súng, Thuyền, Đồ câu/lặn, Phụ tùng xe",
                    dangerHint: "KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
 
         // Police Stations (Best low-risk Gun & Ammo spots across all regions!)
-        ScumMapPOI(id: "police_samobor_d4", name: "Đồn Cảnh Sát & Tiệm Súng TP. Samobor", sector: "D4", gridX: 0.58, gridY: 0.62,
+        ScumMapPOI(id: "police_samobor_d4", name: "Đồn Cảnh Sát & Tiệm Súng TP. Samobor", shortLabel: "CS Samobor", sector: "D4", gridX: 0.96, gridY: 0.78,
                    categories: [.policeEarlyGuns, .sniperHunting],
                    lootSummary: "Nhiều tủ súng: MP5, Shotgun, M9, Block21, Giáp CS, Ống ngắm",
                    dangerHint: "Không Mech • Đông Puppet đô thị (Dùng Cậy mở tủ súng)"),
-        ScumMapPOI(id: "police_preko_b4", name: "Đồn Cảnh Sát Thị Trấn Preko", sector: "B4", gridX: 0.35, gridY: 2.52,
+        ScumMapPOI(id: "police_preko_b4", name: "Đồn Cảnh Sát Thị Trấn Preko", shortLabel: "CS Preko", sector: "B4", gridX: 0.45, gridY: 2.42,
                    categories: [.policeEarlyGuns],
                    lootSummary: "M9, Shotgun SDASS, MP5, Áo giáp Cảnh sát, Đạn 9mm/12G",
                    dangerHint: "Không Mech • Ngay sát Chợ Outpost B4 rất tiện bán đồ!"),
-        ScumMapPOI(id: "police_sinj_b2", name: "Đồn Cảnh Sát Thị Trấn Nam Sân Bay", sector: "B2", gridX: 2.25, gridY: 2.72,
+        ScumMapPOI(id: "police_sinj_b2", name: "Đồn Cảnh Sát Thị Trấn Nam Sân Bay", shortLabel: "CS B2", sector: "B2", gridX: 2.25, gridY: 2.72,
                    categories: [.policeEarlyGuns],
                    lootSummary: "Súng lục, Shotgun, MP5, Giáp chống đạn CS, Balo",
                    dangerHint: "Không Mech • Dễ vào cho người mới"),
-        ScumMapPOI(id: "police_c3", name: "Đồn Cảnh Sát Thị Trấn Novigrad (C3)", sector: "C3", gridX: 1.45, gridY: 1.55,
+        ScumMapPOI(id: "police_c3", name: "Đồn Cảnh Sát Thị Trấn Novigrad (C3)", shortLabel: "CS C3", sector: "C3", gridX: 1.45, gridY: 1.55,
                    categories: [.policeEarlyGuns],
                    lootSummary: "Tủ khóa Sắt/Bạc chứa MP5, Súng ngắn, Đạn 9mm, Giáp CS",
                    dangerHint: "Không Mech • Đem theo Tua-vít + bấm Cậy"),
-        ScumMapPOI(id: "police_d2", name: "Đồn Cảnh Sát Thị Trấn Vùng Tuyết (D2)", sector: "D2", gridX: 2.40, gridY: 0.68,
+        ScumMapPOI(id: "police_d2", name: "Đồn Cảnh Sát Thị Trấn Vùng Tuyết (D2)", shortLabel: "CS D2", sector: "D2", gridX: 2.40, gridY: 0.58,
                    categories: [.policeEarlyGuns],
                    lootSummary: "Súng ngắn, Shotgun, Áo khoác ấm chống lạnh, Đạn",
                    dangerHint: "Trời lạnh — nhớ mặc áo ấm"),
-        ScumMapPOI(id: "police_a1", name: "Đồn Cảnh Sát Thị Trấn Blato (A1)", sector: "A1", gridX: 3.45, gridY: 3.38,
+        ScumMapPOI(id: "police_a1", name: "Đồn Cảnh Sát Thị Trấn Blato (A1)", shortLabel: "CS A1", sector: "A1", gridX: 3.45, gridY: 3.38,
                    categories: [.policeEarlyGuns],
                    lootSummary: "Shotgun, M9, MP5, Đạn 9mm/12G, Bao súng",
                    dangerHint: "Không Mech • Khu vực yên tĩnh ít người"),
-        ScumMapPOI(id: "police_z4", name: "Đồn Cảnh Sát Thị Trấn Tisno (Z4)", sector: "Z4", gridX: 0.62, gridY: 4.32,
+        ScumMapPOI(id: "police_z4", name: "Đồn Cảnh Sát Thị Trấn Tisno (Z4)", shortLabel: "CS Z4", sector: "Z4", gridX: 0.62, gridY: 4.32,
                    categories: [.policeEarlyGuns],
                    lootSummary: "Súng lục, Shotgun, Giáp CS, Đạn 9mm/12G",
                    dangerHint: "Không Mech • Bờ biển ấm áp, dễ loot"),
-        ScumMapPOI(id: "police_c0", name: "Đồn CS Thành Phố Bỏ Hoang (C0)", sector: "C0", gridX: 4.38, gridY: 1.68,
+        ScumMapPOI(id: "police_c0", name: "Đồn CS Thành Phố Bỏ Hoang (C0)", shortLabel: "TP C0", sector: "C0", gridX: 4.76, gridY: 1.56,
                    categories: [.policeEarlyGuns, .highTierSpecial],
                    lootSummary: "Rất nhiều tủ súng CS, Đạn, Giáp, Thẻ Keycard",
                    dangerHint: "Rìa vùng phóng xạ nhẹ — kiểm tra chỉ số bức xạ"),
 
         // Medical / Hospitals / Pharmacies
-        ScumMapPOI(id: "hospital_b0", name: "Bệnh Viện Trung Ương Khu Đông (Hospital)", sector: "B0", gridX: 4.35, gridY: 2.40,
+        ScumMapPOI(id: "hospital_b0", name: "Bệnh Viện Trung Ương Khu Đông (Hospital)", shortLabel: "BV Đông", sector: "B0", gridX: 4.35, gridY: 2.38,
                    categories: [.medicalMeds],
                    lootSummary: "Kho thuốc lớn nhất Đông đảo: Kháng sinh, Giảm đau, Băng cầm máu",
                    dangerHint: "Không Mech • Ngay cạnh Bãi Phế Liệu B0"),
-        ScumMapPOI(id: "sanitarium_c4", name: "Viện Điều Dưỡng Klenovnik (Sanitarium)", sector: "C4", gridX: 0.45, gridY: 1.35,
+        ScumMapPOI(id: "sanitarium_c4", name: "Viện Điều Dưỡng Klenovnik (Sanitarium)", shortLabel: "BV C4", sector: "C4", gridX: 0.54, gridY: 1.18,
                    categories: [.medicalMeds],
                    lootSummary: "Cực nhiều Kháng sinh, Băng ép tiệt trùng, Vitamin, Thuốc phẫu thuật",
                    dangerHint: "Không Mech • Tòa nhà rộng nhiều Puppet y tá"),
-        ScumMapPOI(id: "med_samobor_d4", name: "Chuỗi Hiệu Thuốc Ljekarna TP. Samobor", sector: "D4", gridX: 0.65, gridY: 0.55,
+        ScumMapPOI(id: "med_samobor_d4", name: "Chuỗi Hiệu Thuốc Ljekarna TP. Samobor", shortLabel: "Thuốc D4", sector: "D4", gridX: 0.84, gridY: 0.66,
                    categories: [.medicalMeds],
                    lootSummary: "Nhiều hiệu thuốc tầng trệt: Giảm đau, Kháng sinh, Băng gạc",
                    dangerHint: "Khu đông người chơi PvP"),
-        ScumMapPOI(id: "med_prison_c2", name: "Trạm Xá Nhà Tù & Thị Trấn C2", sector: "C2", gridX: 2.38, gridY: 1.68,
+        ScumMapPOI(id: "med_prison_c2", name: "Trạm Xá Nhà Tù & Thị Trấn C2", shortLabel: "Y tế C2", sector: "C2", gridX: 2.38, gridY: 1.68,
                    categories: [.medicalMeds],
                    lootSummary: "Túi sơ cứu quân y AFAK, Băng cầm máu, Thuốc giảm đau",
                    dangerHint: "Có Puppet lính gác xung quanh"),
-        ScumMapPOI(id: "med_z3", name: "Phòng Khám & Hiệu Thuốc Bờ Nam (Z3)", sector: "Z3", gridX: 1.48, gridY: 4.22,
+        ScumMapPOI(id: "med_z3", name: "Phòng Khám & Hiệu Thuốc Bờ Nam (Z3)", shortLabel: "Thuốc Z3", sector: "Z3", gridX: 1.48, gridY: 4.28,
                    categories: [.medicalMeds],
                    lootSummary: "Kháng sinh, Thuốc giảm đau, Cồn sát trùng, Băng gạc",
                    dangerHint: "Không Mech • Gần Chợ Z3"),
 
         // Lockpick Screwdrivers & Vehicle Parts / Fuel
-        ScumMapPOI(id: "scrapyard_b0", name: "Bãi Phế Liệu Khổng Lồ (Scrapyard B0)", sector: "B0", gridX: 4.58, gridY: 2.56,
+        ScumMapPOI(id: "scrapyard_b0", name: "Bãi Phế Liệu Khổng Lồ (Scrapyard B0)", shortLabel: "Phế liệu B0", sector: "B0", gridX: 4.60, gridY: 2.66,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Số 1 về Tua-vít cậy khóa Vàng, Ắc-quy ô tô, Lốp xe, Kích nâng, Sắt!",
                    dangerHint: "Không Mech • Ít Puppet, gom đầy balo Tua-vít cực nhanh!"),
-        ScumMapPOI(id: "trainyard_b1", name: "Ga Tàu Hỏa & Kho Xưởng (Trainyard B1)", sector: "B1", gridX: 3.35, gridY: 2.35,
+        ScumMapPOI(id: "trainyard_b1", name: "Ga Tàu Hỏa & Kho Xưởng (Trainyard B1)", shortLabel: "Ga tàu B1", sector: "B1", gridX: 3.45, gridY: 2.48,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Rất nhiều Tua-vít đỏ/vàng, Hộp đồ nghề, Ắc-quy xe, Bình xăng",
                    dangerHint: "Không Mech (khu kho ngoài) • Kệ sắt cực giàu đồ nghề"),
-        ScumMapPOI(id: "quarry_b3", name: "Mỏ Đá & Xưởng Cơ Khí Trung Tâm (Quarry)", sector: "B3", gridX: 1.58, gridY: 2.48,
+        ScumMapPOI(id: "quarry_b3", name: "Mỏ Đá & Xưởng Cơ Khí Trung Tâm (Quarry)", shortLabel: "Mỏ đá B3", sector: "B3", gridX: 1.72, gridY: 2.55,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Tua-vít, Kìm cắt kẽm, Ắc-quy, Bộ sửa xe, Bình xăng",
                    dangerHint: "Không Mech • Nằm ngay giữa bản đồ dễ ghé"),
-        ScumMapPOI(id: "sawmill_c3", name: "Xưởng Cưa & Trạm Xăng INA (C3)", sector: "C3", gridX: 1.65, gridY: 1.38,
+        ScumMapPOI(id: "sawmill_c3", name: "Xưởng Cưa & Trạm Xăng INA (C3)", shortLabel: "Xưởng C3", sector: "C3", gridX: 1.65, gridY: 1.32,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Bơm xăng trực tiếp, Bình xăng, Tua-vít, Cưa máy, Phụ tùng xe",
                    dangerHint: "Không Mech • Có cây xăng nạp đầy bình"),
-        ScumMapPOI(id: "garage_samobor_d4", name: "Khu Gara & Trạm Xăng Nam Samobor", sector: "D4", gridX: 0.72, gridY: 0.72,
+        ScumMapPOI(id: "garage_samobor_d4", name: "Khu Gara & Trạm Xăng Nam Samobor", shortLabel: "Gara D4", sector: "D4", gridX: 0.72, gridY: 0.90,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Nhiều Gara nối tiếp: Lốp xe, Ắc-quy, Tua-vít, Xăng",
                    dangerHint: "Không Mech • Hay có xác xe hơi spawn sẵn"),
-        ScumMapPOI(id: "port_workshop_a4", name: "Xưởng Đóng Tàu & Trạm Xăng Tây Nam", sector: "A4", gridX: 0.52, gridY: 3.45,
+        ScumMapPOI(id: "port_workshop_a4", name: "Xưởng Đóng Tàu & Trạm Xăng Tây Nam", shortLabel: "Xưởng A4", sector: "A4", gridX: 0.62, gridY: 3.35,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Tua-vít, Hộp dụng cụ, Bình xăng, Phụ tùng xe/thuyền",
                    dangerHint: "Khu dân sự phía trên Cảng — tránh đi nhầm xuống Cảng Mech"),
-        ScumMapPOI(id: "garage_z2", name: "Trạm Xăng & Xưởng Cơ Khí Biển Nam (Z2)", sector: "Z2", gridX: 2.48, gridY: 4.28,
+        ScumMapPOI(id: "garage_z2", name: "Trạm Xăng & Xưởng Cơ Khí Biển Nam (Z2)", shortLabel: "Xăng Z2", sector: "Z2", gridX: 2.68, gridY: 4.30,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Cây xăng hoạt động, Bình xăng, Tua-vít, Ắc-quy",
                    dangerHint: "Không Mech"),
 
         // Military Endgame Guns, Armor, NVG & Hunting Snipers
-        ScumMapPOI(id: "airfield_b2", name: "Sân Bay Quân Sự Trung Tâm (Airfield B2)", sector: "B2", gridX: 2.50, gridY: 2.40,
+        ScumMapPOI(id: "airfield_b2", name: "Sân Bay Quân Sự Trung Tâm (Airfield B2)", shortLabel: "Sân bay", sector: "B2", gridX: 2.86, gridY: 2.15,
                    categories: [.militaryEndgame, .sniperHunting],
                    lootSummary: "AK-47, M16, MK18, Balo Quân đội to, Giáp nặng, Kính đêm NVG",
                    dangerHint: "CÓ ROBOT MECH TUẦN TRA — Nấp bụi cỏ chờ Mech quay lưng!"),
-        ScumMapPOI(id: "naval_a4", name: "Cảng Hải Quân & Tàu Ngầm (Naval Base A4)", sector: "A4", gridX: 0.28, gridY: 3.78,
+        ScumMapPOI(id: "naval_a4", name: "Cảng Hải Quân & Tàu Ngầm (Naval Base A4)", shortLabel: "Hải quân", sector: "A4", gridX: 0.38, gridY: 3.78,
                    categories: [.militaryEndgame, .highTierSpecial],
                    lootSummary: "Đồ Quân sự cấp cao nhất: SVD, AKM, NVG, Giáp đặc nhiệm, C4",
                    dangerHint: "ĐÔNG ROBOT MECH — Dùng AI Vàng mở kho súng ngầm!"),
-        ScumMapPOI(id: "zeljava_d4", name: "Căn Cứ Sân Bay Ngầm Núi Tuyết (D4)", sector: "D4", gridX: 0.32, gridY: 0.32,
+        ScumMapPOI(id: "zeljava_d4", name: "Căn Cứ Sân Bay Ngầm Núi Tuyết (D4)", shortLabel: "Sân ngầm D4", sector: "D4", gridX: 0.36, gridY: 0.24,
                    categories: [.militaryEndgame],
                    lootSummary: "Kho súng đường hầm: M16, AK, Ống ngắm, Giáp nặng, NVG",
                    dangerHint: "Có Robot Mech & trời rất lạnh"),
-        ScumMapPOI(id: "prison_c2", name: "Nhà Tù Kiên Cố (Prison C2)", sector: "C2", gridX: 2.35, gridY: 1.70,
+        ScumMapPOI(id: "prison_c2", name: "Nhà Tù Kiên Cố (Prison C2)", shortLabel: "Nhà tù C2", sector: "C2", gridX: 2.18, gridY: 2.60,
                    categories: [.militaryEndgame, .policeEarlyGuns],
                    lootSummary: "Kho vũ khí lớn tầng trên: AK, Shotgun, MP5, Giáp chống đạn, Đạn đầy tủ",
                    dangerHint: "Ít/Không Mech vào thẳng nhà chính • Rất giàu đạn!"),
-        ScumMapPOI(id: "torpedo_z2", name: "Nhà Máy Ngư Lôi Biển Nam (Torpedo Z2)", sector: "Z2", gridX: 2.35, gridY: 4.48,
+        ScumMapPOI(id: "torpedo_z2", name: "Nhà Máy Ngư Lôi Biển Nam (Torpedo Z2)", shortLabel: "Ngư lôi Z2", sector: "Z2", gridX: 1.24, gridY: 3.45,
                    categories: [.militaryEndgame, .lockpickTools, .highTierSpecial],
                    lootSummary: "Kho súng quân đội + Cực nhiều Tua-vít cậy khóa + Giáp nặng",
                    dangerHint: "Có Robot Mech canh sân ngoài"),
-        ScumMapPOI(id: "bunker_d2", name: "Bunker Nghiên Cứu Quân Sự (D2)", sector: "D2", gridX: 2.52, gridY: 0.45,
+        ScumMapPOI(id: "bunker_d2", name: "Bunker Nghiên Cứu Quân Sự (D2)", shortLabel: "Bunker D1", sector: "D1", gridX: 3.55, gridY: 0.62,
                    categories: [.militaryEndgame],
                    lootSummary: "Tủ khóa Vàng/Bạc chứa Súng trường, NVG, Balo to, Thuốc quân y",
                    dangerHint: "Có Mech ngoài cổng & Puppet nổ Beeper"),
-        ScumMapPOI(id: "bunker_a1", name: "Hầm Bunker Bỏ Hoang (Abandoned A1)", sector: "A1", gridX: 3.52, gridY: 3.55,
+        ScumMapPOI(id: "bunker_a1", name: "Hầm Bunker Bỏ Hoang (Abandoned A1)", shortLabel: "Bunker A1", sector: "A1", gridX: 3.16, gridY: 3.56,
                    categories: [.militaryEndgame, .highTierSpecial],
                    lootSummary: "Kho súng đặc nhiệm khóa Vàng, Linh kiện Int, Súng hiếm",
                    dangerHint: "Có quái vật Razor & Brenner đánh lén trong bóng tối!"),
-        ScumMapPOI(id: "shooting_range_c3", name: "Trường Bắn & Trại Săn (Shooting Range)", sector: "C3", gridX: 1.82, gridY: 1.76,
+        ScumMapPOI(id: "shooting_range_c3", name: "Trường Bắn & Trại Săn (Shooting Range)", shortLabel: "Trường bắn", sector: "C3", gridX: 1.28, gridY: 1.88,
                    categories: [.sniperHunting, .policeEarlyGuns],
                    lootSummary: "Súng bắn tỉa Kar98 / Hunter 85 / M1 Garand, Ống ngắm xa, Nhiều đạn",
                    dangerHint: "KHÔNG CÓ ROBOT MECH — Đi lẻ kiếm súng ngắm cực sướng!"),
-        ScumMapPOI(id: "castle_b3", name: "Pháo Đài Cổ & Chòi Săn (Castle B3)", sector: "B3", gridX: 1.38, gridY: 2.25,
+        ScumMapPOI(id: "castle_b3", name: "Pháo Đài Cổ & Chòi Săn (Castle B3)", shortLabel: "Pháo đài B3", sector: "B3", gridX: 1.18, gridY: 2.15,
                    categories: [.sniperHunting],
                    lootSummary: "Súng săn, Cung tên, Ống ngắm, Quần áo ngụy trang rừng",
                    dangerHint: "Không Mech • View cao dễ quan sát"),
-        ScumMapPOI(id: "nuclear_c0", name: "Nhà Máy Điện Hạt Nhân (Nuclear C0)", sector: "C0", gridX: 4.62, gridY: 1.35,
+        ScumMapPOI(id: "nuclear_c0", name: "Nhà Máy Điện Hạt Nhân (Nuclear C0)", shortLabel: "Hạt nhân", sector: "C0", gridX: 4.35, gridY: 1.32,
                    categories: [.highTierSpecial],
                    lootSummary: "Thùng Uranium giá cực đắt, Đồ bảo hộ Hazmat, Súng hiếm",
                    dangerHint: "PHÓNG XẠ CHẾT NGƯỜI — Bắt buộc mặc bộ Hazmat kín!")
@@ -1697,7 +1777,7 @@ final class ScumArkHudStore: ObservableObject {
     @Published var playerGridX: Double = 2.5
     @Published var playerGridY: Double = 2.5
     @Published var hasPrecisePlayerPosition: Bool = false
-    @Published var isCalibratingOnGameMap: Bool = false
+    @Published var mapPoiFilter: ScumMapOverlayFilter = .all
     @Published var estimatedHeadingDeg: Double = 0
     @Published var headingCalibrated: Bool = false
     @Published var showHeadingSyncBar: Bool = false
@@ -1935,9 +2015,6 @@ final class ScumArkHudStore: ObservableObject {
         }
         if showExtraDrawer {
             showExtraDrawer = false
-        }
-        if isCalibratingOnGameMap {
-            isCalibratingOnGameMap = false
         }
     }
 
@@ -4192,8 +4269,8 @@ final class ScumArkTouchCanvasView: UIView {
         // Immediately arrest any active ARK camera glide the microsecond a finger touches glass!
         stopCameraInertia()
 
-        // Ignore background game-canvas touches while a full-screen HUD modal sheet or Map calibration overlay is open
-        if store.showLootRadarSheet || store.showChatSheet || store.showSettingsSheet || store.isCalibratingOnGameMap {
+        // Ignore background game-canvas touches while a full-screen HUD modal sheet is open
+        if store.showLootRadarSheet || store.showChatSheet || store.showSettingsSheet {
             return
         }
 
@@ -5625,14 +5702,18 @@ struct ScumArkTouchHUDLayer: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-                    // 2B. 1-Swipe GPS Position & Heading Calibration Grid directly over SCUM's real Map (M)
-                    if store.overlayMode == .map && store.isCalibratingOnGameMap && !store.isEditingLayout {
-                        ScumGameMapCalibrationOverlay(store: store)
-                            .zIndex(18)
+                    // 2B. Direct Zero-Grid Loot POI Dots & Names right over SCUM's real Map (M) + Side Filter Rail in empty right margin
+                    if store.overlayMode == .map && !store.isEditingLayout && !store.showLootRadarSheet && !store.showSettingsSheet && !store.showChatSheet {
+                        ScumGameMapPoiOverlay(
+                            store: store,
+                            leftInset: effLeading,
+                            rightInset: effTrailing
+                        )
+                        .zIndex(14)
                     }
 
-                    // 3. Inventory / Health / Map Bottom-Center Waist Bar (0% top VICINITY occlusion, 0% side clothes occlusion!)
-                    if store.isInventoryMouseMode && !store.isEditingLayout {
+                    // 3. Inventory / Health Bottom-Center Waist Bar (hidden in Map mode so 0% of SCUM Map Z-row is covered!)
+                    if store.isInventoryMouseMode && store.overlayMode != .map && !store.isEditingLayout {
                         inventoryBottomDock
                             .offset(x: notchCenterShift)
                             .padding(.bottom, 6)
@@ -6187,17 +6268,7 @@ struct ScumArkTouchHUDLayer: View {
             dockActionBtn("Đóng Map", width: 62, height: 26, bg: Color.orange.opacity(0.72), stroke: .orange) {
                 store.closeOverlayWithKey(.m)
             }
-            dockActionBtn(
-                store.isCalibratingOnGameMap ? "Hủy Định vị" : "Định vị",
-                width: store.isCalibratingOnGameMap ? 72 : 54,
-                height: 26,
-                bg: store.isCalibratingOnGameMap ? Color.cyan.opacity(0.85) : Color.cyan.opacity(0.45),
-                stroke: .cyan
-            ) {
-                store.isCalibratingOnGameMap.toggle()
-            }
             dockActionBtn("Tìm Đồ Gần Nhất", width: 92, height: 26, bg: Color.green.opacity(0.45), stroke: .green) {
-                store.isCalibratingOnGameMap = false
                 store.openLootRadar(tab: 0)
             }
             dockActionBtn("Đã Đóng", width: 52, height: 26, bg: Color.green.opacity(0.38), stroke: .green) {
@@ -6715,146 +6786,181 @@ private struct ScumLiveCompassTapeView: View {
     }
 }
 
-private struct ScumGameMapCalibrationOverlay: View {
+private struct ScumGameMapPoiOverlay: View {
     @ObservedObject var store: ScumArkHudStore
-    @State private var dragStart: CGPoint? = nil
-    @State private var dragCurrent: CGPoint? = nil
+    let leftInset: CGFloat
+    let rightInset: CGFloat
+
+    private var visiblePois: [ScumMapPOI] {
+        guard store.mapPoiFilter != .hidden else { return [] }
+        return ScumLootIntelligenceDB.pois.filter { store.mapPoiFilter.matches($0) }
+    }
 
     var body: some View {
+        let pois = visiblePois
+        let activeFilter = store.mapPoiFilter
+        let notchSafe = store.settings.notchSafeFullScreen
+        let pinnedId = store.pinnedLootWaypoint?.poi.id
+
         GeometryReader { proxy in
-            let gridSide = min(proxy.size.height * 0.80, proxy.size.width * 0.56)
-            let gridRect = CGRect(
-                x: (proxy.size.width - gridSide) / 2,
-                y: (proxy.size.height - gridSide) / 2 - 8,
-                width: gridSide,
-                height: gridSide
+            let leftCut = notchSafe ? leftInset : 0
+            let rightCut = notchSafe ? rightInset : 0
+            let activeW = max(1, proxy.size.width - leftCut - rightCut)
+            // Empirically measured exact SCUM Map (M) 5x5 island bounds on live iPhone 12 Pro (`x: 0.2193..0.7807, y: 0..1`)
+            let mapRect = CGRect(
+                x: leftCut + activeW * 0.2193,
+                y: 0,
+                width: activeW * 0.5614,
+                height: proxy.size.height
             )
 
-            let playerX = store.playerGridX
-            let playerY = store.playerGridY
-            let activeDragStart = dragStart
-            let activeDragCurrent = dragCurrent
-
             ZStack {
-                Color.black.opacity(0.08)
-                    .ignoresSafeArea()
-
-                // Translucent 5x5 SCUM grid aligned directly over SCUM's full-island Map (M)
-                ZStack {
-                    Canvas { context, size in
-                        let cellW = size.width / 5.0
-                        let cellH = size.height / 5.0
-                        for i in 0...5 {
-                            let x = CGFloat(i) * cellW
-                            let y = CGFloat(i) * cellH
-                            var vLine = Path()
-                            vLine.move(to: CGPoint(x: x, y: 0))
-                            vLine.addLine(to: CGPoint(x: x, y: size.height))
-                            context.stroke(vLine, with: .color(.cyan.opacity(i == 0 || i == 5 ? 0.85 : 0.42)), lineWidth: i == 0 || i == 5 ? 1.5 : 0.8)
-
-                            var hLine = Path()
-                            hLine.move(to: CGPoint(x: 0, y: y))
-                            hLine.addLine(to: CGPoint(x: size.width, y: y))
-                            context.stroke(hLine, with: .color(.cyan.opacity(i == 0 || i == 5 ? 0.85 : 0.42)), lineWidth: i == 0 || i == 5 ? 1.5 : 0.8)
+                // 1. Pure pass-through POI Dots + Short Names directly on SCUM's real Map (0% grid lines, 0% top/bottom bars!)
+                if !pois.isEmpty {
+                    Canvas { context, _ in
+                        var placedLabelRects: [CGRect] = []
+                        let ordered: [ScumMapPOI]
+                        if activeFilter == .all {
+                            ordered = pois.sorted { a, b in
+                                func rank(_ p: ScumMapPOI) -> Int {
+                                    if p.id == pinnedId { return 0 }
+                                    if p.categories.contains(.traderSafeZone) { return 1 }
+                                    if p.id == "airfield_b2" || p.id == "naval_a4" || p.id == "nuclear_c0" || p.id == "police_samobor_d4" { return 2 }
+                                    if p.categories.contains(.policeEarlyGuns) { return 3 }
+                                    if p.categories.contains(.medicalMeds) { return 4 }
+                                    if p.categories.contains(.lockpickTools) { return 5 }
+                                    return 6
+                                }
+                                return rank(a) < rank(b)
+                            }
+                        } else {
+                            ordered = pois
                         }
 
-                        for r in 0..<5 {
-                            for c in 0..<5 {
-                                let code = "\(ScumLootIntelligenceDB.rowLabels[r])\(ScumLootIntelligenceDB.colLabels[c])"
-                                context.draw(
-                                    Text(code).font(.system(size: 9, weight: .bold)).foregroundColor(.cyan.opacity(0.85)),
-                                    at: CGPoint(x: (CGFloat(c) + 0.5) * cellW, y: (CGFloat(r) + 0.5) * cellH)
+                        for poi in ordered {
+                            let px = mapRect.minX + CGFloat(poi.gridX / 5.0) * mapRect.width
+                            let py = mapRect.minY + CGFloat(poi.gridY / 5.0) * mapRect.height
+                            let isPinned = (poi.id == pinnedId)
+                            let dotColor = poi.mapDotColor
+                            let r: CGFloat = isPinned ? 4.4 : 3.3
+
+                            let haloRect = CGRect(x: px - (r + 1.3), y: py - (r + 1.3), width: (r + 1.3) * 2, height: (r + 1.3) * 2)
+                            context.fill(Path(ellipseIn: haloRect), with: .color(.black.opacity(0.85)))
+                            let dotRect = CGRect(x: px - r, y: py - r, width: r * 2, height: r * 2)
+                            context.fill(Path(ellipseIn: dotRect), with: .color(dotColor))
+                            if isPinned {
+                                context.stroke(Path(ellipseIn: haloRect), with: .color(.yellow), lineWidth: 1.3)
+                            }
+
+                            let labelW = max(32.0, CGFloat(poi.shortLabel.count) * 4.9 + 8.0)
+                            let labelH: CGFloat = 12.5
+                            let preferAbove = py > (mapRect.minY + 22)
+                            let rawLabelY = preferAbove ? (py - r - labelH / 2 - 2.5) : (py + r + labelH / 2 + 2.5)
+                            let clampedX = min(max(px, mapRect.minX + labelW / 2 + 3), mapRect.maxX - labelW / 2 - 3)
+                            let clampedY = min(max(rawLabelY, mapRect.minY + labelH / 2 + 3), mapRect.maxY - labelH / 2 - 3)
+                            let candidateRect = CGRect(x: clampedX - labelW / 2, y: clampedY - labelH / 2, width: labelW, height: labelH)
+
+                            let collides = placedLabelRects.contains { $0.insetBy(dx: -2, dy: -1.5).intersects(candidateRect) }
+                            if !collides || activeFilter != .all || isPinned {
+                                placedLabelRects.append(candidateRect)
+                                let bgPath = Path(roundedRect: candidateRect, cornerRadius: 4)
+                                context.fill(bgPath, with: .color(.black.opacity(0.76)))
+                                context.stroke(bgPath, with: .color(dotColor.opacity(0.85)), lineWidth: 0.75)
+                                let txt = Text(poi.shortLabel)
+                                    .font(.system(size: 7.5, weight: .bold))
+                                    .foregroundColor(.white)
+                                context.draw(txt, at: CGPoint(x: candidateRect.midX, y: candidateRect.midY))
+                            }
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+
+                // 2. Compact Vertical Controls & Filter Rail tucked strictly inside the EMPTY RIGHT MARGIN (0% overlap on SCUM Map!)
+                VStack(spacing: 4) {
+                    Button {
+                        store.closeOverlayWithKey(.m)
+                    } label: {
+                        Text("Đóng Map")
+                            .font(.system(size: 9.5, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .frame(width: 74, height: 24)
+                            .background(Color.orange.opacity(0.85), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    VStack(spacing: 3) {
+                        ForEach(ScumMapOverlayFilter.allCases) { filter in
+                            let selected = (store.mapPoiFilter == filter)
+                            Button {
+                                store.mapPoiFilter = filter
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(filter.tint)
+                                        .frame(width: 6, height: 6)
+                                    Text(filter.label)
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .foregroundStyle(selected ? .black : .white.opacity(0.90))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 6)
+                                .frame(width: 74, height: 21)
+                                .background(
+                                    selected ? filter.tint : Color.black.opacity(0.62),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(selected ? filter.tint : Color.white.opacity(0.18), lineWidth: 0.75)
                                 )
                             }
-                        }
-
-                        // Current saved player marker
-                        let px = CGFloat(playerX / 5.0) * size.width
-                        let py = CGFloat(playerY / 5.0) * size.height
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: px - 4.5, y: py - 4.5, width: 9, height: 9)),
-                            with: .color(.green.opacity(0.85))
-                        )
-
-                        // Live finger tap-and-drag vector along the player's arrow on SCUM Map
-                        if let start = activeDragStart {
-                            let localStart = CGPoint(x: start.x - gridRect.minX, y: start.y - gridRect.minY)
-                            context.fill(
-                                Path(ellipseIn: CGRect(x: localStart.x - 5.5, y: localStart.y - 5.5, width: 11, height: 11)),
-                                with: .color(.cyan)
-                            )
-                            if let cur = activeDragCurrent {
-                                let localCur = CGPoint(x: cur.x - gridRect.minX, y: cur.y - gridRect.minY)
-                                let dist = hypot(localCur.x - localStart.x, localCur.y - localStart.y)
-                                if dist >= 10 {
-                                    var vec = Path()
-                                    vec.move(to: localStart)
-                                    vec.addLine(to: localCur)
-                                    context.stroke(vec, with: .color(.yellow), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                                }
-                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                }
-                .frame(width: gridRect.width, height: gridRect.height)
-                .position(x: gridRect.midX, y: gridRect.midY)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0, coordinateSpace: .named("scumMapCalibSpace"))
-                        .onChanged { value in
-                            if dragStart == nil { dragStart = value.startLocation }
-                            dragCurrent = value.location
-                        }
-                        .onEnded { value in
-                            let start = value.startLocation
-                            let end = value.location
-                            let gx = Double((start.x - gridRect.minX) / max(1, gridRect.width)) * 5.0
-                            let gy = Double((start.y - gridRect.minY) / max(1, gridRect.height)) * 5.0
-                            let dx = Double(end.x - start.x)
-                            let dy = Double(end.y - start.y)
-                            let heading: Double?
-                            if hypot(dx, dy) >= 16.0 {
-                                let rawDeg = atan2(dx, -dy) * 180.0 / .pi
-                                heading = rawDeg < 0 ? rawDeg + 360.0 : rawDeg
-                            } else {
-                                heading = nil
-                            }
-                            dragStart = nil
-                            dragCurrent = nil
-                            store.isCalibratingOnGameMap = false
-                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                            store.setPlayerPosition(gridX: gx, gridY: gy, headingDeg: heading)
-                        }
-                )
 
-                // Top instruction bar
-                VStack {
-                    HStack(spacing: 8) {
-                        Text("Chạm đúng mũi tên bạn trên Map rồi kéo nhẹ theo hướng đang nhìn")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-
-                        Button("Hủy") {
-                            store.isCalibratingOnGameMap = false
+                    HStack(spacing: 3) {
+                        Button {
+                            store.openLootRadar(tab: 1)
+                        } label: {
+                            Text("Soi nhà")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 21)
+                                .background(Color.cyan.opacity(0.38), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color.cyan.opacity(0.75), lineWidth: 0.75))
                         }
-                        .font(.system(size: 10, weight: .heavy))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.yellow, in: Capsule())
+                        .buttonStyle(.plain)
+
+                        Button {
+                            store.closeOverlayWithKey(.escape)
+                        } label: {
+                            Text("Esc")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 27, height: 21)
+                                .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color.white.opacity(0.28), lineWidth: 0.75))
+                        }
                         .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Color(red: 0.08, green: 0.09, blue: 0.12).opacity(0.94), in: Capsule())
-                    .overlay(Capsule().stroke(Color.cyan.opacity(0.85), lineWidth: 1.1))
-                    .padding(.top, 10)
-                    Spacer()
+
+                    Button {
+                        store.returnToFpsWithoutKey()
+                    } label: {
+                        Text("Về FPS")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 74, height: 21)
+                            .background(Color.green.opacity(0.45), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Color.green.opacity(0.80), lineWidth: 0.75))
+                    }
+                    .buttonStyle(.plain)
                 }
+                .padding(.trailing, max(rightCut + 8, 10))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
             }
-            .coordinateSpace(name: "scumMapCalibSpace")
         }
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
@@ -6902,40 +7008,26 @@ private struct ScumLootRadarOverlay: View {
                     Spacer(minLength: 4)
 
                     Button {
-                        store.showLootRadarSheet = false
-                        store.triggerMapToggle(ignoreDebounce: true)
-                        if store.overlayMode == .map {
-                            store.isCalibratingOnGameMap = true
+                        switch store.settings.preferredLootNeed {
+                        case .policeEarlyGuns, .sniperHunting: store.mapPoiFilter = .policeGuns
+                        case .militaryEndgame, .highTierSpecial: store.mapPoiFilter = .military
+                        case .medicalMeds: store.mapPoiFilter = .medical
+                        case .lockpickTools, .vehiclePartsFuel: store.mapPoiFilter = .toolsVehicles
+                        case .traderSafeZone: store.mapPoiFilter = .traders
                         }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "scope")
-                                .font(.system(size: 10, weight: .bold))
-                            Text("Định vị Map (M)")
-                                .font(.system(size: 10, weight: .bold))
-                        }
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5.5)
-                        .background(Color.cyan, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
                         store.showLootRadarSheet = false
                         store.triggerMapToggle(ignoreDebounce: true)
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "map.fill")
                                 .font(.system(size: 10, weight: .bold))
-                            Text("Map (M)")
+                            Text("Hiện trên Map (M)")
                                 .font(.system(size: 10, weight: .bold))
                         }
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.black)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5.5)
-                        .background(Color.blue.opacity(0.45), in: Capsule())
-                        .overlay(Capsule().stroke(Color.cyan.opacity(0.65), lineWidth: 0.8))
+                        .background(Color.cyan, in: Capsule())
                     }
                     .buttonStyle(.plain)
 
