@@ -898,11 +898,14 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
     case jump
     case crouch
     case prone
-    case inventoryTab
     case holsterCancel
     case slowWalk
+    case inventoryTab
+    case mapToggle
 
     var id: String { rawValue }
+
+    var isBottomShortcut: Bool { self == .inventoryTab || self == .mapToggle }
 
     var defaultPosition: ScumNormalizedPoint {
         switch self {
@@ -915,6 +918,8 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
         case .leanLeft:      return .init(x: 0.245, y: 0.36)
         case .leanRight:     return .init(x: 0.320, y: 0.36)
         case .slowWalk:      return .init(x: 0.165, y: 0.51)
+        case .inventoryTab:  return .init(x: 0.035, y: 0.96)
+        case .mapToggle:     return .init(x: 0.120, y: 0.96)
 
         // Right side (ARK Mobile curved thumb cluster, clear of Hotbar slot 5 even on iPhone SE)
         case .fireRight:     return .init(x: 0.855, y: 0.67)
@@ -926,7 +931,6 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
         case .jump:          return .init(x: 0.920, y: 0.85)
         case .crouch:        return .init(x: 0.795, y: 0.85)
         case .prone:         return .init(x: 0.705, y: 0.85)
-        case .inventoryTab:  return .init(x: 0.705, y: 0.69)
         case .holsterCancel: return .init(x: 0.620, y: 0.69)
         }
     }
@@ -949,7 +953,7 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .fireRight: return 66
         case .fireLeft, .ads, .interact: return 52
-        case .jump, .reload, .crouch, .inventoryTab: return 44
+        case .jump, .reload, .crouch, .inventoryTab, .mapToggle: return 44
         case .prone, .combatMode, .autoRun, .freeLook, .leanLeft, .leanRight: return 40
         case .speedUp, .speedDown, .viewToggle, .holsterCancel, .slowWalk: return 36
         }
@@ -965,7 +969,8 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
         case .jump: return "Nhảy"
         case .crouch: return "C"
         case .prone: return "X"
-        case .inventoryTab: return "Tab"
+        case .inventoryTab: return "Túi"
+        case .mapToggle: return "Map"
         case .leanLeft: return "Q"
         case .leanRight: return "E"
         case .autoRun: return "Chạy"
@@ -989,6 +994,7 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
         case .crouch: return "figure.fall"
         case .prone: return "bed.double.fill"
         case .inventoryTab: return "backpack.fill"
+        case .mapToggle: return "map.fill"
         case .leanLeft: return "arrow.turn.up.left"
         case .leanRight: return "arrow.turn.up.right"
         case .autoRun: return "figure.run"
@@ -1008,6 +1014,7 @@ enum ScumHudButtonID: String, CaseIterable, Codable, Identifiable {
         case .ads: return UIColor(red: 0.98, green: 0.72, blue: 0.22, alpha: 1)
         case .interact: return UIColor(red: 0.20, green: 0.84, blue: 0.56, alpha: 1)
         case .inventoryTab: return UIColor(red: 0.98, green: 0.68, blue: 0.28, alpha: 1)
+        case .mapToggle: return .systemCyan
         case .reload: return UIColor(red: 0.30, green: 0.72, blue: 0.98, alpha: 1)
         case .autoRun, .speedUp, .speedDown: return UIColor(red: 0.42, green: 0.88, blue: 0.62, alpha: 1)
         case .combatMode, .freeLook: return UIColor(red: 0.96, green: 0.62, blue: 0.24, alpha: 1)
@@ -2926,14 +2933,14 @@ private final class ScumArkButtonNode: UIView {
                 iconView.tintColor = .white
                 transform = isHighlightedState ? CGAffineTransform(scaleX: 0.91, y: 0.91) : .identity
             } else {
-                // Pro Ghost Minimalist styling: clean monochrome translucent glass, subtle tint only on Fire/ADS
+                // Keep menu shortcuts easy to spot against the stream.
                 borderLayer.lineWidth = 1.0
-                let isCombatPrimary = (buttonID == .fireRight || buttonID == .fireLeft || buttonID == .ads)
-                borderLayer.strokeColor = isCombatPrimary
+                let usesAccent = buttonID.isBottomShortcut || buttonID == .fireRight || buttonID == .fireLeft || buttonID == .ads
+                borderLayer.strokeColor = usesAccent
                     ? accent.withAlphaComponent(0.55).cgColor
                     : UIColor.white.withAlphaComponent(0.34).cgColor
-                bgView.backgroundColor = UIColor.black.withAlphaComponent(0.28)
-                iconView.tintColor = isCombatPrimary
+                bgView.backgroundColor = UIColor.black.withAlphaComponent(buttonID.isBottomShortcut ? 0.62 : 0.28)
+                iconView.tintColor = usesAccent
                     ? accent.withAlphaComponent(0.92)
                     : UIColor.white.withAlphaComponent(0.90)
                 transform = .identity
@@ -3782,23 +3789,21 @@ final class ScumArkTouchCanvasView: UIView {
         let scale = CGFloat(store.settings.buttonScale)
         let safeRect = safeLayoutRect
 
-        // Position FPS buttons inside safe area so flipping Landscape-Left <-> Landscape-Right
-        // never lets the Dynamic Island or Notch cover edge buttons.
-        // In Pure Hand-Touch Clean Mode, keep ONLY the 6 active edge-tucked pads visible even while
-        // dragging buttons in Layout Edit Mode so 16 hidden buttons never explode onto the screen!
+        // Keep controls inside the safe area in either landscape orientation.
         let minimalClean = store.settings.cleanMinimalHud && !store.settings.showSecondaryLeftButtons
         let essentialRightPads: Set<ScumHudButtonID> = [.fireRight, .interact, .ads, .jump, .crouch, .reload]
 
         for (id, node) in buttonNodes {
             let hiddenBySecondary = !store.settings.showSecondaryLeftButtons && (id == .slowWalk || id == .freeLook || id == .holsterCancel)
-            let hiddenByMinimal = minimalClean && !essentialRightPads.contains(id)
-            node.isHidden = inInventory || driving || hiddenBySecondary || hiddenByMinimal
-            node.alpha = editing ? 0.95 : opacity
+            let hiddenByMinimal = minimalClean && !id.isBottomShortcut && !essentialRightPads.contains(id)
+            node.isHidden = inInventory || driving || hiddenBySecondary || hiddenByMinimal || (id.isBottomShortcut && lockpickOpen && !editing)
+            node.alpha = editing ? 0.95 : (id.isBottomShortcut ? max(opacity, 0.75) : opacity)
             node.isEditingMode = editing
 
             let pos = store.settings.customPositions[id.rawValue]
                 ?? (minimalClean ? id.arkCleanEdgePosition : id.defaultPosition)
-            let diameter = id.baseDiameter * scale
+            let scaledDiameter = id.baseDiameter * scale
+            let diameter = id.isBottomShortcut ? min(max(scaledDiameter, 38), id.baseDiameter) : scaledDiameter
             let radius = diameter / 2
             let rawCx = safeRect.minX + safeRect.width * CGFloat(pos.x)
             let rawCy = safeRect.minY + safeRect.height * CGFloat(pos.y)
@@ -3883,7 +3888,8 @@ final class ScumArkTouchCanvasView: UIView {
         // Check in reverse order so top-most visually drawn button wins; small generous hit padding
         for id in ScumHudButtonID.allCases.reversed() {
             guard let node = buttonNodes[id], !node.isHidden else { continue }
-            if node.frame.insetBy(dx: -5, dy: -5).contains(point) {
+            let padding = id.isBottomShortcut ? max(0, (44 - node.frame.width) / 2) : 5
+            if node.frame.insetBy(dx: -padding, dy: -padding).contains(point) {
                 return id
             }
         }
@@ -4208,7 +4214,8 @@ final class ScumArkTouchCanvasView: UIView {
                 syncFromStore()
 
             case .button(let id, _):
-                handleButtonUp(id)
+                let releasedOutsideMap = id == .mapToggle && hitButton(at: touch.location(in: self)) != id
+                handleButtonUp(id, cancelled: cancelled || releasedOutsideMap)
 
             case .drivingButton(let drvID):
                 handleDrivingButtonUp(drvID)
@@ -4624,6 +4631,8 @@ final class ScumArkTouchCanvasView: UIView {
             }
             tabRadialWorkItem = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
+        case .mapToggle:
+            break
         case .leanLeft:
             if store.settings.leanToggleMode {
                 store.toggleLean(.left)
@@ -4655,7 +4664,7 @@ final class ScumArkTouchCanvasView: UIView {
         }
     }
 
-    private func handleButtonUp(_ id: ScumHudButtonID) {
+    private func handleButtonUp(_ id: ScumHudButtonID, cancelled: Bool = false) {
         activePressedButtons.remove(id)
         buttonNodes[id]?.isHighlightedState = false
         switch id {
@@ -4691,9 +4700,11 @@ final class ScumArkTouchCanvasView: UIView {
             if tabRadialHeld {
                 tabRadialHeld = false
                 store.dispatcher.releaseKey(.tab)
-            } else {
+            } else if !cancelled {
                 store.triggerInventoryTab()
             }
+        case .mapToggle:
+            if !cancelled { store.triggerMapToggle() }
         case .leanLeft:
             if !store.settings.leanToggleMode {
                 store.dispatcher.releaseKey(.q)
@@ -5667,8 +5678,10 @@ struct ScumArkTouchHUDLayer: View {
 
     @ViewBuilder
     private var fpsMinimalTouchPills: some View {
-        hudPill(title: "Túi", icon: "backpack.fill", tint: .orange, emphasized: true) {
-            store.triggerInventoryTab()
+        if store.isDrivingMode || store.showLockpickPanel {
+            hudPill(title: "Túi", icon: "backpack.fill", tint: .orange, emphasized: true) {
+                store.triggerInventoryTab()
+            }
         }
         hudPill(
             title: "Loot",
@@ -5732,8 +5745,10 @@ struct ScumArkTouchHUDLayer: View {
         ) {
             store.toggleDrivingMode()
         }
-        hudPill(title: compact ? "" : "Map", icon: "map", tint: .white) {
-            store.triggerMapToggle()
+        if store.isDrivingMode || store.showLockpickPanel {
+            hudPill(title: compact ? "" : "Map", icon: "map", tint: .white) {
+                store.triggerMapToggle()
+            }
         }
         hudPill(title: "", icon: "cursorarrow", tint: .white) {
             store.toggleInventoryMouseMode(manual: true)

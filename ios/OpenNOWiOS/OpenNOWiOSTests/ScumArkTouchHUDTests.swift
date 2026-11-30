@@ -219,7 +219,8 @@ final class ScumArkTouchHUDTests: XCTestCase {
 
         // C. Open Inventory (Tab) -> auto-switches to .inventory Trackpad Mode & clears movement/lean states
         store.settings.autoMouseOnTab = true
-        store.triggerInventoryTab(ignoreDebounce: true)
+        canvas.simulateButtonDown(.inventoryTab)
+        canvas.simulateButtonUp(.inventoryTab)
         XCTAssertEqual(store.overlayMode, .inventory)
         XCTAssertTrue(store.isInventoryMouseMode)
         XCTAssertFalse(store.autoRunActive, "Opening inventory must clear Auto-Run so character stops running")
@@ -271,6 +272,14 @@ final class ScumArkTouchHUDTests: XCTestCase {
         // Wait for async mouse coalesce & delayed tap releases to flush completely
         try await Task.sleep(nanoseconds: 550_000_000)
 
+        canvas.simulateButtonDown(.mapToggle)
+        XCTAssertEqual(store.overlayMode, .fps)
+        canvas.simulateButtonUp(.mapToggle)
+        XCTAssertEqual(store.overlayMode, .map)
+        XCTAssertFalse(store.showLootRadarSheet)
+        store.closeOverlayWithKey(.m)
+        XCTAssertEqual(store.overlayMode, .fps)
+
         // Release all and verify balanced keyDown/keyUp counts (ZERO stuck keys!)
         store.releaseAllInputs()
         try await Task.sleep(nanoseconds: 100_000_000)
@@ -309,6 +318,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
         XCTAssertNotNil(balanceByVK[0x57], "Expected W key packets")
         XCTAssertNotNil(balanceByVK[0xa0], "Expected Shift key packets")
         XCTAssertNotNil(balanceByVK[0x09], "Expected Tab key packets")
+        XCTAssertNotNil(balanceByVK[0x4d], "Expected M key packets from the Map shortcut")
         XCTAssertNotNil(balanceByVK[0x52], "Expected R key packets")
         XCTAssertNotNil(balanceByVK[0x46], "Expected F key packets")
 
@@ -392,6 +402,30 @@ final class ScumArkTouchHUDTests: XCTestCase {
             }
             reportLines.append("\(profile.name) safe=\(safe) overlaps=\(overlaps.isEmpty ? "NONE" : overlaps.joined(separator: ", "))")
             XCTAssertTrue(overlaps.isEmpty, "\(profile.name) button overlaps detected: \(overlaps.joined(separator: ", "))")
+
+            let originalScale = store.settings.buttonScale
+            for scale in [0.70, 0.88, 1.20] {
+                store.settings.buttonScale = scale
+                canvas.syncFromStore()
+                let scaledFrames = canvas.renderedButtonFrames
+                guard let inventory = scaledFrames[.inventoryTab], let map = scaledFrames[.mapToggle] else {
+                    XCTFail("\(profile.name): both bottom-left shortcuts must be visible")
+                    continue
+                }
+                XCTAssertLessThan(inventory.maxX, map.minX)
+                XCTAssertLessThan(map.maxX, safe.midX)
+                XCTAssertEqual(inventory.midY, map.midY, accuracy: 0.5)
+
+                for frame in [inventory, map] {
+                    XCTAssertTrue(safe.contains(frame))
+                    XCTAssertLessThan(safe.maxY - frame.maxY, 10)
+                    let stick = canvas.renderedStickFrame
+                    let distance = hypot(frame.midX - stick.midX, frame.midY - stick.midY)
+                    XCTAssertGreaterThanOrEqual(distance, (frame.width + stick.width) / 2)
+                    XCTAssertFalse(canvas.renderedHotbarFrames.contains { $0.intersects(frame) })
+                }
+            }
+            store.settings.buttonScale = originalScale
 
             // Also audit Vehicle Driving Mode buttons on the exact same screen & notch profile
             store.isDrivingMode = true
@@ -1888,7 +1922,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
 
         // 1. Wide-open ARK center-right camera swipe canvas (x: 325..635pt) must have ZERO overlapping action buttons!
         let frames = canvas.renderedButtonFrames
-        XCTAssertEqual(frames.count, 6, "Clean ARK Minimal HUD must render only 6 edge-tucked right pads")
+        XCTAssertEqual(Set(frames.keys), [.fireRight, .interact, .ads, .jump, .crouch, .reload, .inventoryTab, .mapToggle])
         let cameraCanvasRect = CGRect(x: 325, y: 60, width: 305, height: 280)
         for (id, frame) in frames {
             XCTAssertFalse(
@@ -2035,12 +2069,12 @@ final class ScumArkTouchHUDTests: XCTestCase {
         let highDy = abs(highYEvents.reduce(0) { $0 + Int($1.dy) })
         XCTAssertGreaterThan(Double(highDy), Double(lowDy) * 2.2, "verticalLookRatio slider (0.30 vs 0.85) must proportionally scale vertical pitch")
 
-        // 4. Clean Minimal Layout Edit Mode must keep ONLY the 6 active edge-tucked pads (zero hidden-button explosion!)
+        // 4. Layout editing keeps the same visible controls as the clean FPS HUD.
         store.settings.cleanMinimalHud = true
         store.settings.showSecondaryLeftButtons = false
         store.isEditingLayout = true
         canvas.syncFromStore()
-        XCTAssertEqual(canvas.renderedButtonFrames.count, 6, "Clean Minimal Layout Edit Mode must show only the 6 active pads")
+        XCTAssertEqual(Set(canvas.renderedButtonFrames.keys), [.fireRight, .interact, .ads, .jump, .crouch, .reload, .inventoryTab, .mapToggle])
         store.isEditingLayout = false
         canvas.syncFromStore()
 
