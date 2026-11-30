@@ -1333,6 +1333,26 @@ final class ScumArkTouchHUDTests: XCTestCase {
             s.mapPoiFilter = .policeGuns
             s.toastText = nil
         }
+        try await renderScenario(filename: "24-vip-hack-menu-aimbot.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.applyFullPvpHackCombo()
+            s.openVipHackSheet(tab: 0)
+            s.toastText = nil
+        }
+        try await renderScenario(filename: "25-vip-hack-esp-aimbot-scope-live.png", size: iPhone12Pro, safeInsets: leftNotch) { s in
+            s.applyFullPvpHackCombo()
+            s.settings.hackDigitalScopeMode = .always4x
+            s.detectedTargets = [
+                ScumDetectedTarget(
+                    id: 1,
+                    boundingBoxNorm: CGRect(x: 0.525, y: 0.39, width: 0.048, height: 0.16),
+                    headPointNorm: CGPoint(x: 0.549, y: 0.422),
+                    chestPointNorm: CGPoint(x: 0.549, y: 0.457),
+                    confidence: 0.96,
+                    estimatedDistanceMeters: 38
+                )
+            ]
+            s.toastText = nil
+        }
     }
 
     // MARK: - 5B. Comprehensive Loot Radar, Compass Math & Cross-Feature State-Machine Stress Test
@@ -2167,6 +2187,93 @@ final class ScumArkTouchHUDTests: XCTestCase {
         XCTAssertEqual(ScumLootIntelligenceDB.pois.filter { ScumMapOverlayFilter.traders.matches($0) }.count, 4)
         XCTAssertGreaterThanOrEqual(ScumLootIntelligenceDB.pois.filter { ScumMapOverlayFilter.policeGuns.matches($0) }.count, 8)
         XCTAssertTrue(ScumLootIntelligenceDB.pois.filter { ScumMapOverlayFilter.hidden.matches($0) }.isEmpty)
+
+        store.releaseAllInputs()
+        try assertAllPacketsValidForNativeNVST(sink.packets)
+    }
+
+    func testVipHackEngineAimbotEspNoRecoilRapidFireAndDigitalScope() async throws {
+        let store = ScumArkHudStore()
+        let (bridge, sink) = makeBridgeAndSink()
+        store.configureForSession(gameTitle: "SCUM", inputBridge: bridge, touchProvisioned: true)
+        store.settings = ScumArkSettings()
+
+        // 1. Enable Full PvP Hack Combo + 4x Digital Scope
+        store.applyFullPvpHackCombo()
+        store.settings.hackDigitalScopeMode = .always4x
+        store.selectRecoilWeaponPreset(.ak47)
+        store.syncHackEngineState()
+        XCTAssertGreaterThanOrEqual(store.activeHackCount, 7)
+        XCTAssertTrue(store.aimbotVisionSensor.isEnabled)
+
+        // 2. Feed a real 320x180 CVPixelBuffer with an enemy silhouette slightly right of crosshair (nx: 0.53..0.57, ny: 0.42..0.58)
+        var pbOpt: CVPixelBuffer?
+        XCTAssertEqual(
+            CVPixelBufferCreate(kCFAllocatorDefault, 320, 180, kCVPixelFormatType_32BGRA, nil, &pbOpt),
+            kCVReturnSuccess
+        )
+        let pb = try XCTUnwrap(pbOpt)
+        CVPixelBufferLockBaseAddress(pb, [])
+        let w = CVPixelBufferGetWidth(pb)
+        let h = CVPixelBufferGetHeight(pb)
+        let bpr = CVPixelBufferGetBytesPerRow(pb)
+        let ptr = CVPixelBufferGetBaseAddress(pb)!.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<h {
+            for x in 0..<w {
+                let nx = Double(x) / Double(w)
+                let ny = Double(y) / Double(h)
+                let isTarget = (nx >= 0.53 && nx <= 0.57 && ny >= 0.42 && ny <= 0.58)
+                let c: UInt8 = isTarget ? 225 : 42
+                let o = y * bpr + x * 4
+                ptr[o] = c; ptr[o + 1] = c; ptr[o + 2] = c; ptr[o + 3] = 255
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        store.aimbotVisionSensor.ingestPixelBuffer(pb, timestamp: 100.0, force: true)
+        let targets = store.aimbotVisionSensor.currentTargets()
+        XCTAssertFalse(targets.isEmpty, "Vision Aimbot sensor must detect enemy silhouette inside center FOV")
+        let primary = try XCTUnwrap(targets.first)
+        XCTAssertGreaterThan(primary.headPointNorm.x, 0.51, "Detected target head X must lie right of center crosshair (0.50)")
+        XCTAssertLessThan(primary.headPointNorm.y, 0.50, "Detected target head Y must lie above center crosshair (0.50)")
+        let scopeImage = store.aimbotVisionSensor.currentScopeImage()
+        XCTAssertNotNil(scopeImage, "4x Digital Sniper Scope must extract an 88x88 magnified CGImage from CVPixelBuffer center")
+        XCTAssertEqual(scopeImage?.width, 88)
+        XCTAssertEqual(scopeImage?.height, 88)
+
+        store.detectedTargets = targets
+
+        // 3. Test 60Hz Aimbot + AK-47 No-Recoil while holding Fire button
+        sink.reset()
+        store.setCombatFireHeld(true)
+        store.stepCombatHackTick(now: 100.02)
+        store.stepCombatHackTick(now: 100.04)
+        let moveEvents = sink.packets.compactMap { decodeMouseMoveEvent($0.data) }
+        XCTAssertFalse(moveEvents.isEmpty, "Aimbot + No-Recoil tick must dispatch relative mouse deltas")
+        let totalDx = moveEvents.reduce(0) { $0 + Int($1.dx) }
+        let totalDy = moveEvents.reduce(0) { $0 + Int($1.dy) }
+        XCTAssertGreaterThan(totalDx, 0, "Aimbot must pull crosshair right (+dx) toward target at x~0.55")
+        XCTAssertNotEqual(totalDy, 0, "No-Recoil + Aimbot must apply vertical mouse compensation")
+
+        // 4. Test Rapid-Fire (~18 CPS pulse) while holding Fire
+        store.settings.hackRapidFireEnabled = true
+        sink.reset()
+        store.stepCombatHackTick(now: 101.00)
+        store.stepCombatHackTick(now: 101.04)
+        store.setCombatFireHeld(false)
+
+        // 5. Test Auto-Spam F (25Hz fast-loot macro)
+        sink.reset()
+        store.setInteractButtonHeld(true)
+        store.stepCombatHackTick(now: 102.10)
+        store.setInteractButtonHeld(false)
+        let fKeyEvents = sink.packets.compactMap { decodeKeyboardEvent($0.data) }.filter { $0.vk == 0x46 }
+        XCTAssertGreaterThanOrEqual(fKeyEvents.count, 3, "Auto-Spam F must pulse multiple F key events while held")
+
+        // 6. Disable All Hacks resets count cleanly to 0
+        store.disableAllHacks()
+        XCTAssertEqual(store.activeHackCount, 0)
+        XCTAssertFalse(store.aimbotVisionSensor.isEnabled)
 
         store.releaseAllInputs()
         try assertAllPacketsValidForNativeNVST(sink.packets)

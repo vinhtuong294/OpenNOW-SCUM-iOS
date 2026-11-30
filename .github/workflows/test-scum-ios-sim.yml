@@ -1,8 +1,9 @@
 name: Test SCUM iOS HUD on Simulator
 
 on:
-  push:
-    branches: [ main ]
+  workflow_run:
+    workflows: ["Build OpenNOW SCUM iOS IPA"]
+    types: [completed]
   workflow_dispatch:
 
 jobs:

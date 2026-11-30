@@ -450,6 +450,459 @@ final class ScumPostInteractInventoryWatcher: @unchecked Sendable {
     }
 }
 
+// MARK: - SCUM Cloud Hack Types & 60FPS Real-Time CVPixelBuffer Vision Aimbot / ESP / Digital Scope Sensor
+
+enum ScumVisualHackMode: String, CaseIterable, Identifiable, Codable, Equatable, Sendable {
+    case off
+    case nightVision
+    case thermalBush
+    case greenNvg
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .off:         return "Tắt"
+        case .nightVision: return "Sáng Đêm"
+        case .thermalBush: return "Lọc Bụi Rậm"
+        case .greenNvg:    return "Kính Đêm NVG"
+        }
+    }
+}
+
+enum ScumAimbotActivationMode: String, CaseIterable, Identifiable, Codable, Equatable, Sendable {
+    case onFire
+    case onAds
+    case adsOrFire
+    case always
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .onFire:    return "Khi Bắn"
+        case .onAds:     return "Khi Ngắm"
+        case .adsOrFire: return "Ngắm + Bắn"
+        case .always:    return "Luôn Khóa"
+        }
+    }
+}
+
+enum ScumAimbotBone: String, CaseIterable, Identifiable, Codable, Equatable, Sendable {
+    case head
+    case chest
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .head:  return "Đầu (Head)"
+        case .chest: return "Ngực (Chest)"
+        }
+    }
+}
+
+enum ScumRecoilWeaponPreset: String, CaseIterable, Identifiable, Codable, Equatable, Sendable {
+    case ak47
+    case m16mk18
+    case mp5aks
+    case svddmr
+    case pistol
+    case custom
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .ak47:    return "AK-47 / AKM"
+        case .m16mk18: return "M16 / MK18"
+        case .mp5aks:  return "MP5 / AKS"
+        case .svddmr:  return "SVD / DMR"
+        case .pistol:  return "Lục / Pistol"
+        case .custom:  return "Tùy chỉnh"
+        }
+    }
+
+    var defaultVerticalPerTick: Double {
+        switch self {
+        case .ak47:    return 7.5
+        case .m16mk18: return 5.2
+        case .mp5aks:  return 4.0
+        case .svddmr:  return 9.2
+        case .pistol:  return 3.2
+        case .custom:  return 6.0
+        }
+    }
+
+    var defaultHorizontalPerTick: Double {
+        switch self {
+        case .ak47:    return 0.6
+        case .m16mk18: return -0.3
+        case .mp5aks:  return 0.2
+        case .svddmr:  return 0.4
+        case .pistol:  return 0.0
+        case .custom:  return 0.0
+        }
+    }
+}
+
+enum ScumLaserCrosshairStyle: String, CaseIterable, Identifiable, Codable, Equatable, Sendable {
+    case off
+    case redDot
+    case precisionCross
+    case bowSniperDrop
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .off:            return "Tắt"
+        case .redDot:         return "Chấm Đỏ"
+        case .precisionCross: return "Chữ Thập"
+        case .bowSniperDrop:  return "Tâm Cung/Sniper"
+        }
+    }
+}
+
+enum ScumDigitalScopeMode: String, CaseIterable, Identifiable, Codable, Equatable, Sendable {
+    case off
+    case ads4x
+    case ads8x
+    case always4x
+    case always8x
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .off:      return "Tắt"
+        case .ads4x:    return "4x Khi Ngắm"
+        case .ads8x:    return "8x Khi Ngắm"
+        case .always4x: return "Luôn Bật 4x"
+        case .always8x: return "Luôn Bật 8x"
+        }
+    }
+
+    var zoomFactor: Double {
+        switch self {
+        case .off:               return 1.0
+        case .ads4x, .always4x:  return 4.0
+        case .ads8x, .always8x:  return 8.0
+        }
+    }
+
+    func isActive(isAdsActive: Bool) -> Bool {
+        switch self {
+        case .off:               return false
+        case .ads4x, .ads8x:     return isAdsActive
+        case .always4x, .always8x: return true
+        }
+    }
+}
+
+struct ScumDetectedTarget: Identifiable, Equatable, Sendable {
+    let id: Int
+    let boundingBoxNorm: CGRect
+    let headPointNorm: CGPoint
+    let chestPointNorm: CGPoint
+    let confidence: Double
+    let estimatedDistanceMeters: Int
+}
+
+final class ScumVisionAimbotSensor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var enabled = false
+    private var scanTargetsActive = false
+    private var fovRadiusNorm: Double = 0.12
+    private var scopeZoomFactor: Double = 0.0
+    private var minInterval: TimeInterval = 0.028
+    private var lastSampleAt: TimeInterval = 0
+    private var prevLumaGrid: [Float] = []
+    private var latestTargets: [ScumDetectedTarget] = []
+    private var latestScopeImage: CGImage?
+
+    var onVisionFrameProcessed: (@Sendable ([ScumDetectedTarget], CGImage?) -> Void)?
+
+    func configure(
+        scanTargets: Bool,
+        fovRadiusNorm: Double,
+        scopeZoomFactor: Double,
+        minInterval: TimeInterval = 0.028
+    ) {
+        lock.lock()
+        let wasActive = enabled
+        self.scanTargetsActive = scanTargets
+        self.fovRadiusNorm = min(max(fovRadiusNorm, 0.04), 0.30)
+        self.scopeZoomFactor = max(0, scopeZoomFactor)
+        self.minInterval = max(0.012, minInterval)
+        self.enabled = scanTargets || (scopeZoomFactor > 1.05)
+        if !self.enabled && wasActive {
+            self.latestTargets.removeAll(keepingCapacity: true)
+            self.latestScopeImage = nil
+            self.prevLumaGrid.removeAll(keepingCapacity: true)
+        }
+        lock.unlock()
+    }
+
+    var isEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enabled
+    }
+
+    func currentTargets() -> [ScumDetectedTarget] {
+        lock.lock()
+        defer { lock.unlock() }
+        return latestTargets
+    }
+
+    func currentScopeImage() -> CGImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        return latestScopeImage
+    }
+
+    func ingestPixelBuffer(
+        _ pixelBuffer: CVPixelBuffer,
+        timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime,
+        force: Bool = false
+    ) {
+        lock.lock()
+        let active = enabled
+        let doScan = scanTargetsActive
+        let fovNorm = fovRadiusNorm
+        let zoom = scopeZoomFactor
+        let prevAt = lastSampleAt
+        let reqInterval = minInterval
+        let oldGrid = prevLumaGrid
+        lock.unlock()
+
+        guard active, (force || (timestamp - prevAt) >= reqInterval) else { return }
+        guard CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return }
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        let isPlanar = CVPixelBufferIsPlanar(pixelBuffer)
+        let width = isPlanar ? CVPixelBufferGetWidthOfPlane(pixelBuffer, 0) : CVPixelBufferGetWidth(pixelBuffer)
+        let height = isPlanar ? CVPixelBufferGetHeightOfPlane(pixelBuffer, 0) : CVPixelBufferGetHeight(pixelBuffer)
+        let bpr = isPlanar ? CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0) : CVPixelBufferGetBytesPerRow(pixelBuffer)
+        let basePtr = isPlanar ? CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) : CVPixelBufferGetBaseAddress(pixelBuffer)
+
+        guard width >= 64, height >= 64, bpr > 0, let rawBase = basePtr else { return }
+        let bytes = rawBase.assumingMemoryBound(to: UInt8.self)
+        let is16BitLuma = isPlanar && (bpr >= width * 2)
+
+        @inline(__always)
+        func sampleRGB(nx: Double, ny: Double) -> (r: UInt8, g: UInt8, b: UInt8, luma: Float) {
+            let cx = min(max(Int((nx * Double(width)).rounded()), 0), width - 1)
+            let cy = min(max(Int((ny * Double(height)).rounded()), 0), height - 1)
+            if isPlanar {
+                let yVal: UInt8 = is16BitLuma ? bytes[cy * bpr + cx * 2 + 1] : bytes[cy * bpr + cx]
+                return (yVal, yVal, yVal, Float(yVal))
+            } else {
+                let base = cy * bpr + min(cx * 4, max(0, bpr - 4))
+                let b = bytes[base]
+                let g = bytes[base + 1]
+                let r = bytes[base + 2]
+                let luma = 0.0722 * Float(b) + 0.7152 * Float(g) + 0.2126 * Float(r)
+                return (r, g, b, luma)
+            }
+        }
+
+        // 1. Center-FOV Silhouette & Motion/Contrast Target Detector (32x24 grid across center combat zone)
+        var detected: [ScumDetectedTarget] = []
+        var newGrid: [Float] = []
+        if doScan {
+            let cols = 32
+            let rows = 24
+            let minX = max(0.18, 0.50 - fovNorm * 1.45)
+            let maxX = min(0.82, 0.50 + fovNorm * 1.45)
+            let minY = max(0.15, 0.50 - fovNorm * 1.55)
+            let maxY = min(0.85, 0.50 + fovNorm * 1.55)
+
+            newGrid.reserveCapacity(cols * rows)
+            var borderLumaSum: Float = 0
+            var borderCount: Int = 0
+
+            for r in 0..<rows {
+                let ny = minY + (Double(r) / Double(rows - 1)) * (maxY - minY)
+                for c in 0..<cols {
+                    let nx = minX + (Double(c) / Double(cols - 1)) * (maxX - minX)
+                    let s = sampleRGB(nx: nx, ny: ny)
+                    newGrid.append(s.luma)
+                    if r == 0 || r == rows - 1 || c == 0 || c == cols - 1 {
+                        borderLumaSum += s.luma
+                        borderCount += 1
+                    }
+                }
+            }
+
+            let bgMean = borderCount > 0 ? (borderLumaSum / Float(borderCount)) : 110.0
+            var borderVarSum: Float = 0
+            if borderCount > 0 {
+                for r in 0..<rows {
+                    for c in 0..<cols where (r == 0 || r == rows - 1 || c == 0 || c == cols - 1) {
+                        let d = newGrid[r * cols + c] - bgMean
+                        borderVarSum += d * d
+                    }
+                }
+            }
+            let bgStd = sqrt(max(1.0, borderVarSum / Float(max(1, borderCount))))
+            let contrastThreshold = max(24.0, bgStd * 2.15)
+            let hasPrev = (oldGrid.count == cols * rows)
+
+            // Mark foreground anomaly cells inside active circular/elliptical FOV
+            var mask = [Bool](repeating: false, count: cols * rows)
+            for r in 1..<(rows - 1) {
+                let ny = minY + (Double(r) / Double(rows - 1)) * (maxY - minY)
+                for c in 1..<(cols - 1) {
+                    let nx = minX + (Double(c) / Double(cols - 1)) * (maxX - minX)
+                    let dx = nx - 0.50
+                    let dy = (ny - 0.50) * 0.85
+                    guard sqrt(dx * dx + dy * dy) <= fovNorm * 1.15 else { continue }
+
+                    let idx = r * cols + c
+                    let lumaDiff = abs(newGrid[idx] - bgMean)
+                    let motionDiff: Float = hasPrev ? abs(newGrid[idx] - oldGrid[idx]) : 0
+                    if lumaDiff >= contrastThreshold || motionDiff >= 22.0 {
+                        mask[idx] = true
+                    }
+                }
+            }
+
+            // Connected-component clustering to extract upright human/puppet target bounding boxes
+            var visited = [Bool](repeating: false, count: cols * rows)
+            var candidates: [(box: CGRect, score: Double)] = []
+
+            for r in 1..<(rows - 1) {
+                for c in 1..<(cols - 1) {
+                    let startIdx = r * cols + c
+                    guard mask[startIdx], !visited[startIdx] else { continue }
+
+                    var queue: [(Int, Int)] = [(r, c)]
+                    visited[startIdx] = true
+                    var head = 0
+                    var minR = r, maxR = r, minC = c, maxC = c
+                    var peakContrast: Float = 0
+
+                    while head < queue.count {
+                        let (cr, cc) = queue[head]
+                        head += 1
+                        let cIdx = cr * cols + cc
+                        let contrast = abs(newGrid[cIdx] - bgMean)
+                        if contrast > peakContrast { peakContrast = contrast }
+                        if cr < minR { minR = cr }
+                        if cr > maxR { maxR = cr }
+                        if cc < minC { minC = cc }
+                        if cc > maxC { maxC = cc }
+
+                        for dr in -1...1 {
+                            for dc in -1...1 where !(dr == 0 && dc == 0) {
+                                let nr = cr + dr
+                                let nc = cc + dc
+                                guard nr >= 1, nr < rows - 1, nc >= 1, nc < cols - 1 else { continue }
+                                let nIdx = nr * cols + nc
+                                if mask[nIdx] && !visited[nIdx] {
+                                    visited[nIdx] = true
+                                    queue.append((nr, nc))
+                                }
+                            }
+                        }
+                    }
+
+                    let cellCount = queue.count
+                    let spanCols = maxC - minC + 1
+                    let spanRows = maxR - minR + 1
+                    // Filter out 1-cell noise specks and huge full-screen walls/trees
+                    guard cellCount >= 3,
+                          cellCount <= (cols * rows) / 3,
+                          spanRows >= 2,
+                          spanCols <= cols - 4 else { continue }
+
+                    let x0 = minX + (Double(minC) / Double(cols - 1)) * (maxX - minX)
+                    let x1 = minX + (Double(maxC + 1) / Double(cols - 1)) * (maxX - minX)
+                    let y0 = minY + (Double(minR) / Double(rows - 1)) * (maxY - minY)
+                    let y1 = minY + (Double(maxR + 1) / Double(rows - 1)) * (maxY - minY)
+                    let box = CGRect(x: x0, y: y0, width: max(0.018, x1 - x0), height: max(0.028, y1 - y0))
+                    let distFromCenter = hypot(box.midX - 0.50, box.midY - 0.50)
+                    let conf = min(0.99, max(0.45, Double(peakContrast / 95.0) - distFromCenter * 0.8))
+                    candidates.append((box: box, score: conf - distFromCenter * 1.5))
+                }
+            }
+
+            candidates.sort { $0.score > $1.score }
+            for (idx, item) in candidates.prefix(3).enumerated() {
+                let b = item.box
+                let headPt = CGPoint(x: b.midX, y: b.minY + b.height * 0.20)
+                let chestPt = CGPoint(x: b.midX, y: b.minY + b.height * 0.42)
+                let estMeters = min(max(Int((14.0 / max(b.height, 0.02)).rounded()), 4), 250)
+                let clampedConf = min(0.99, max(0.50, item.score + 0.35))
+                detected.append(
+                    ScumDetectedTarget(
+                        id: idx + 1,
+                        boundingBoxNorm: b,
+                        headPointNorm: headPt,
+                        chestPointNorm: chestPt,
+                        confidence: clampedConf,
+                        estimatedDistanceMeters: estMeters
+                    )
+                )
+            }
+        }
+
+        // 2. Live 4x / 8x Digital Sniper Scope Center Crop (88x88 RGBA thumbnail from CVPixelBuffer center)
+        var scopeImg: CGImage? = nil
+        if zoom > 1.05 {
+            let outDim = 88
+            let spanNorm = min(0.45, max(0.05, 0.32 / zoom))
+            let startX = 0.50 - spanNorm * 0.5
+            let startY = 0.50 - spanNorm * 0.5
+            var rgba = [UInt8](repeating: 255, count: outDim * outDim * 4)
+
+            for py in 0..<outDim {
+                let ny = startY + (Double(py) / Double(outDim - 1)) * spanNorm
+                for px in 0..<outDim {
+                    let nx = startX + (Double(px) / Double(outDim - 1)) * spanNorm
+                    let c = sampleRGB(nx: nx, ny: ny)
+                    let base = (py * outDim + px) * 4
+                    rgba[base] = c.r
+                    rgba[base + 1] = c.g
+                    rgba[base + 2] = c.b
+                    rgba[base + 3] = 255
+                }
+            }
+
+            let colorSpace = CGColorSpaceCreateDeviceRGB()
+            if let provider = CGDataProvider(data: Data(rgba) as CFData) {
+                scopeImg = CGImage(
+                    width: outDim,
+                    height: outDim,
+                    bitsPerComponent: 8,
+                    bitsPerPixel: 32,
+                    bytesPerRow: outDim * 4,
+                    space: colorSpace,
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                    provider: provider,
+                    decode: nil,
+                    shouldInterpolate: true,
+                    intent: .defaultIntent
+                )
+            }
+        }
+
+        lock.lock()
+        lastSampleAt = timestamp
+        if !newGrid.isEmpty {
+            prevLumaGrid = newGrid
+        }
+        latestTargets = detected
+        latestScopeImage = scopeImg
+        let callback = onVisionFrameProcessed
+        lock.unlock()
+
+        callback?(detected, scopeImg)
+    }
+}
+
 // MARK: - True UIWindow Hardware Notch Reader (Immune to SwiftUI .ignoresSafeArea() Stripping)
 
 @MainActor
@@ -1706,6 +2159,26 @@ struct ScumArkSettings: Codable, Equatable {
     var gyroSensitivity: Double = 1.0
     var customPositions: [String: ScumNormalizedPoint] = [:]
 
+    // SCUM VIP Cloud Hack Settings (Vision ESP/Aimbot, 60Hz No-Recoil, Rapid-Fire, Night Vision GPU, 4x/8x Scope)
+    var hackEspEnabled: Bool = false
+    var hackAimbotEnabled: Bool = false
+    var hackAimbotActivation: ScumAimbotActivationMode = .adsOrFire
+    var hackAimbotBone: ScumAimbotBone = .head
+    var hackAimbotFovPt: Double = 85.0
+    var hackAimbotStrength: Double = 0.65
+    var hackTriggerbotEnabled: Bool = false
+    var hackTriggerbotRequireAds: Bool = true
+    var hackNoRecoilEnabled: Bool = false
+    var hackRecoilWeapon: ScumRecoilWeaponPreset = .ak47
+    var hackNoRecoilVertical: Double = 7.5
+    var hackNoRecoilHorizontal: Double = 0.6
+    var hackRapidFireEnabled: Bool = false
+    var hackVisualMode: ScumVisualHackMode = .off
+    var hackNightVisionIntensity: Double = 0.80
+    var hackCrosshairStyle: ScumLaserCrosshairStyle = .off
+    var hackDigitalScopeMode: ScumDigitalScopeMode = .off
+    var hackAutoSpamFEnabled: Bool = false
+
     init() {}
 
     init(from decoder: Decoder) throws {
@@ -1744,6 +2217,24 @@ struct ScumArkSettings: Codable, Equatable {
         gyroMode = try c.decodeIfPresent(ScumGyroMode.self, forKey: .gyroMode) ?? .off
         gyroSensitivity = try c.decodeIfPresent(Double.self, forKey: .gyroSensitivity) ?? 1.0
         customPositions = try c.decodeIfPresent([String: ScumNormalizedPoint].self, forKey: .customPositions) ?? [:]
+        hackEspEnabled = try c.decodeIfPresent(Bool.self, forKey: .hackEspEnabled) ?? false
+        hackAimbotEnabled = try c.decodeIfPresent(Bool.self, forKey: .hackAimbotEnabled) ?? false
+        hackAimbotActivation = try c.decodeIfPresent(ScumAimbotActivationMode.self, forKey: .hackAimbotActivation) ?? .adsOrFire
+        hackAimbotBone = try c.decodeIfPresent(ScumAimbotBone.self, forKey: .hackAimbotBone) ?? .head
+        hackAimbotFovPt = try c.decodeIfPresent(Double.self, forKey: .hackAimbotFovPt) ?? 85.0
+        hackAimbotStrength = try c.decodeIfPresent(Double.self, forKey: .hackAimbotStrength) ?? 0.65
+        hackTriggerbotEnabled = try c.decodeIfPresent(Bool.self, forKey: .hackTriggerbotEnabled) ?? false
+        hackTriggerbotRequireAds = try c.decodeIfPresent(Bool.self, forKey: .hackTriggerbotRequireAds) ?? true
+        hackNoRecoilEnabled = try c.decodeIfPresent(Bool.self, forKey: .hackNoRecoilEnabled) ?? false
+        hackRecoilWeapon = try c.decodeIfPresent(ScumRecoilWeaponPreset.self, forKey: .hackRecoilWeapon) ?? .ak47
+        hackNoRecoilVertical = try c.decodeIfPresent(Double.self, forKey: .hackNoRecoilVertical) ?? 7.5
+        hackNoRecoilHorizontal = try c.decodeIfPresent(Double.self, forKey: .hackNoRecoilHorizontal) ?? 0.6
+        hackRapidFireEnabled = try c.decodeIfPresent(Bool.self, forKey: .hackRapidFireEnabled) ?? false
+        hackVisualMode = try c.decodeIfPresent(ScumVisualHackMode.self, forKey: .hackVisualMode) ?? .off
+        hackNightVisionIntensity = try c.decodeIfPresent(Double.self, forKey: .hackNightVisionIntensity) ?? 0.80
+        hackCrosshairStyle = try c.decodeIfPresent(ScumLaserCrosshairStyle.self, forKey: .hackCrosshairStyle) ?? .off
+        hackDigitalScopeMode = try c.decodeIfPresent(ScumDigitalScopeMode.self, forKey: .hackDigitalScopeMode) ?? .off
+        hackAutoSpamFEnabled = try c.decodeIfPresent(Bool.self, forKey: .hackAutoSpamFEnabled) ?? false
     }
 
     func position(for id: ScumHudButtonID) -> ScumNormalizedPoint {
@@ -1789,6 +2280,12 @@ final class ScumArkHudStore: ObservableObject {
     @Published var showExtraDrawer: Bool = false
     @Published var showChatSheet: Bool = false
     @Published var showSettingsSheet: Bool = false
+    @Published var showVipHackSheet: Bool = false
+    @Published var vipHackTab: Int = 0 // 0=Aimbot & ESP, 1=Kìm Tâm & Bắn, 2=Sáng Đêm & Ngắm, 3=Tiện Ích Hack
+    @Published var detectedTargets: [ScumDetectedTarget] = []
+    @Published var digitalScopeCGImage: CGImage? = nil
+    @Published var isHoldingFireButton: Bool = false
+    @Published var isHoldingInteractButton: Bool = false
     @Published var settingsTab: Int = 0 // 0=Camera, 1=Controls, 2=Inventory, 3=Layout, 4=Lockpick & Net
     @Published var settings: ScumArkSettings = ScumArkSettings()
 
@@ -1817,10 +2314,12 @@ final class ScumArkHudStore: ObservableObject {
     let dispatcher = ScumInputDispatcher()
     let lockpickVisionSensor = ScumLockpickVisionSensor()
     let inventoryWatcher = ScumPostInteractInventoryWatcher()
+    let aimbotVisionSensor = ScumVisionAimbotSensor()
     let liveFrameSampler = ScumLiveFrameSampler()
     weak var liveCanvas: ScumArkTouchCanvasView?
     var sessionTouchProvisioned: Bool = false
     var onOpenStreamMenu: (() -> Void)?
+    var onVisualHackChanged: ((ScumVisualHackMode, Double) -> Void)?
     var liveStreamInfoProvider: (() -> [String: Any]) = { [:] }
     private var liveUsbServer: ScumLiveUsbPlaytestServer?
     var livePingMsProvider: (() -> Int) = { 120 }
@@ -1834,6 +2333,13 @@ final class ScumArkHudStore: ObservableObject {
     private var activeScrollDirection: Int?
     private var deadReckoningTimer: Timer?
     private var lastDeadReckoningTickAt: TimeInterval = 0
+    private var combatHackTimer: Timer?
+    private var recoilRemainderX: Double = 0
+    private var recoilRemainderY: Double = 0
+    private var rapidFirePhaseDown: Bool = false
+    private var lastRapidFireToggleAt: TimeInterval = 0
+    private var lastTriggerbotShotAt: TimeInterval = 0
+    private var lastSpamFAt: TimeInterval = 0
     private var activeMoveForwardAxis: Double = 0
     private var activeMoveStrafeAxis: Double = 0
     private var activeMovePaceGear: Int = 0
@@ -1845,6 +2351,22 @@ final class ScumArkHudStore: ObservableObject {
     var isHoldingADSButton: Bool = false
 
     var isActiveOverlay: Bool { isEnabled }
+
+    var isAdsActive: Bool { adsToggledOn || isHoldingADSButton }
+
+    var activeHackCount: Int {
+        var count = 0
+        if settings.hackEspEnabled { count += 1 }
+        if settings.hackAimbotEnabled { count += 1 }
+        if settings.hackTriggerbotEnabled { count += 1 }
+        if settings.hackNoRecoilEnabled { count += 1 }
+        if settings.hackRapidFireEnabled { count += 1 }
+        if settings.hackVisualMode != .off { count += 1 }
+        if settings.hackCrosshairStyle != .off { count += 1 }
+        if settings.hackDigitalScopeMode != .off { count += 1 }
+        if settings.hackAutoSpamFEnabled { count += 1 }
+        return count
+    }
 
     init() {
         loadSettings()
@@ -1880,6 +2402,20 @@ final class ScumArkHudStore: ObservableObject {
                 self.returnToFpsWithoutKey()
             }
         }
+        aimbotVisionSensor.onVisionFrameProcessed = { [weak self] targets, scopeImg in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.detectedTargets != targets {
+                    self.detectedTargets = targets
+                }
+                if self.settings.hackDigitalScopeMode != .off {
+                    self.digitalScopeCGImage = scopeImg
+                } else if self.digitalScopeCGImage != nil {
+                    self.digitalScopeCGImage = nil
+                }
+            }
+        }
+        syncHackEngineState()
     }
 
     func reportHardwareSafeInsets(_ insets: UIEdgeInsets) {
@@ -2012,6 +2548,9 @@ final class ScumArkHudStore: ObservableObject {
         }
         if showLootRadarSheet {
             showLootRadarSheet = false
+        }
+        if showVipHackSheet {
+            showVipHackSheet = false
         }
         if showExtraDrawer {
             showExtraDrawer = false
@@ -2276,6 +2815,7 @@ final class ScumArkHudStore: ObservableObject {
         } else {
             dispatcher.releaseMouse(3)
         }
+        syncHackEngineState()
     }
 
     func toggleLean(_ target: ScumLeanState) {
@@ -3011,6 +3551,224 @@ final class ScumArkHudStore: ObservableObject {
         if let data = try? JSONEncoder().encode(settings) {
             UserDefaults.standard.set(data, forKey: Self.settingsKey)
         }
+        syncHackEngineState()
+        onVisualHackChanged?(settings.hackVisualMode, settings.hackNightVisionIntensity)
+    }
+
+    func openVipHackSheet(tab: Int = 0) {
+        if showLockpickPanel || autoLockpickRunning {
+            stopAutoLockpick()
+            showLockpickPanel = false
+        }
+        showLootRadarSheet = false
+        showSettingsSheet = false
+        showChatSheet = false
+        showExtraDrawer = false
+        vipHackTab = min(max(tab, 0), 3)
+        showVipHackSheet = true
+    }
+
+    func selectRecoilWeaponPreset(_ preset: ScumRecoilWeaponPreset) {
+        settings.hackRecoilWeapon = preset
+        if preset != .custom {
+            settings.hackNoRecoilVertical = preset.defaultVerticalPerTick
+            settings.hackNoRecoilHorizontal = preset.defaultHorizontalPerTick
+        }
+        saveSettings()
+        showToast("Đã chọn kìm tâm \(preset.label)")
+    }
+
+    func applyFullPvpHackCombo() {
+        settings.hackEspEnabled = true
+        settings.hackAimbotEnabled = true
+        settings.hackAimbotActivation = .adsOrFire
+        settings.hackAimbotBone = .head
+        settings.hackTriggerbotEnabled = true
+        settings.hackTriggerbotRequireAds = true
+        settings.hackNoRecoilEnabled = true
+        if settings.hackCrosshairStyle == .off {
+            settings.hackCrosshairStyle = .redDot
+        }
+        if settings.hackDigitalScopeMode == .off {
+            settings.hackDigitalScopeMode = .ads4x
+        }
+        settings.hackAutoSpamFEnabled = true
+        saveSettings()
+        showToast("Đã bật Full Combo Hack PvP SCUM")
+    }
+
+    func disableAllHacks() {
+        settings.hackEspEnabled = false
+        settings.hackAimbotEnabled = false
+        settings.hackTriggerbotEnabled = false
+        settings.hackNoRecoilEnabled = false
+        settings.hackRapidFireEnabled = false
+        settings.hackVisualMode = .off
+        settings.hackCrosshairStyle = .off
+        settings.hackDigitalScopeMode = .off
+        settings.hackAutoSpamFEnabled = false
+        detectedTargets.removeAll()
+        digitalScopeCGImage = nil
+        saveSettings()
+        showToast("Đã tắt toàn bộ Hack")
+    }
+
+    func setCombatFireHeld(_ held: Bool) {
+        isHoldingFireButton = held
+        recoilRemainderX = 0
+        recoilRemainderY = 0
+        if held {
+            rapidFirePhaseDown = true
+            lastRapidFireToggleAt = ProcessInfo.processInfo.systemUptime
+            dispatcher.pressMouse(1)
+        } else {
+            rapidFirePhaseDown = false
+            dispatcher.releaseMouse(1)
+        }
+        syncHackEngineState()
+    }
+
+    func setInteractButtonHeld(_ held: Bool) {
+        isHoldingInteractButton = held
+        if held {
+            if settings.hackAutoSpamFEnabled {
+                lastSpamFAt = ProcessInfo.processInfo.systemUptime
+                dispatcher.tapKey(.f)
+            } else {
+                dispatcher.pressKey(.f)
+            }
+        } else {
+            dispatcher.releaseKey(.f)
+        }
+        syncHackEngineState()
+    }
+
+    var shouldRunAimbotNow: Bool {
+        guard settings.hackAimbotEnabled, overlayMode == .fps, !isDrivingMode else { return false }
+        switch settings.hackAimbotActivation {
+        case .onFire:    return isHoldingFireButton
+        case .onAds:     return isAdsActive
+        case .adsOrFire: return isAdsActive || isHoldingFireButton
+        case .always:    return true
+        }
+    }
+
+    func syncHackEngineState() {
+        let inFps = isEnabled && overlayMode == .fps && !isDrivingMode && !isEditingLayout
+        let needVisionTargets = inFps && (settings.hackEspEnabled || settings.hackAimbotEnabled || settings.hackTriggerbotEnabled)
+        let activeScopeZoom: Double = (inFps && settings.hackDigitalScopeMode.isActive(isAdsActive: isAdsActive))
+            ? settings.hackDigitalScopeMode.zoomFactor
+            : 0.0
+        let fovNorm = min(max(settings.hackAimbotFovPt / 750.0, 0.045), 0.25)
+        aimbotVisionSensor.configure(
+            scanTargets: needVisionTargets,
+            fovRadiusNorm: fovNorm,
+            scopeZoomFactor: activeScopeZoom
+        )
+        if !needVisionTargets && !detectedTargets.isEmpty {
+            detectedTargets.removeAll()
+        }
+        if activeScopeZoom <= 1.05 && digitalScopeCGImage != nil {
+            digitalScopeCGImage = nil
+        }
+
+        let needCombatLoop = inFps && (
+            (isHoldingFireButton && (settings.hackNoRecoilEnabled || settings.hackRapidFireEnabled))
+            || (isHoldingInteractButton && settings.hackAutoSpamFEnabled)
+            || shouldRunAimbotNow
+            || settings.hackTriggerbotEnabled
+        )
+        if needCombatLoop {
+            if combatHackTimer == nil {
+                combatHackTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.stepCombatHackTick()
+                    }
+                }
+            }
+        } else {
+            combatHackTimer?.invalidate()
+            combatHackTimer = nil
+        }
+    }
+
+    func stepCombatHackTick(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        guard isEnabled, overlayMode == .fps, !isDrivingMode, !isEditingLayout else { return }
+
+        // 1. Rapid-Fire Semi-Auto Macro (~18 CPS pulse while holding Fire)
+        if isHoldingFireButton && settings.hackRapidFireEnabled {
+            if (now - lastRapidFireToggleAt) >= 0.028 {
+                lastRapidFireToggleAt = now
+                rapidFirePhaseDown.toggle()
+                if rapidFirePhaseDown {
+                    dispatcher.pressMouse(1)
+                } else {
+                    dispatcher.releaseMouse(1)
+                }
+            }
+        }
+
+        // 2. Auto-Spam F Fast-Loot / Chop Macro (25Hz pulse while holding F)
+        if isHoldingInteractButton && settings.hackAutoSpamFEnabled {
+            if (now - lastSpamFAt) >= 0.040 {
+                lastSpamFAt = now
+                dispatcher.tapKey(.f)
+            }
+        }
+
+        var totalDx: Int = 0
+        var totalDy: Int = 0
+
+        // 3. 60Hz Weapon No-Recoil Compensation
+        if isHoldingFireButton && settings.hackNoRecoilEnabled {
+            let vPull = settings.hackRecoilWeapon == .custom
+                ? settings.hackNoRecoilVertical
+                : settings.hackNoRecoilVertical
+            let hPull = settings.hackRecoilWeapon == .custom
+                ? settings.hackNoRecoilHorizontal
+                : settings.hackNoRecoilHorizontal
+            recoilRemainderX += hPull
+            recoilRemainderY += vPull * (settings.invertY ? -1.0 : 1.0)
+            let rDx = Int(recoilRemainderX.rounded(.towardZero))
+            let rDy = Int(recoilRemainderY.rounded(.towardZero))
+            recoilRemainderX -= Double(rDx)
+            recoilRemainderY -= Double(rDy)
+            totalDx += rDx
+            totalDy += rDy
+        }
+
+        // 4. 60Hz Computer-Vision AI Aimbot & Triggerbot
+        let currentTargets = detectedTargets.isEmpty ? aimbotVisionSensor.currentTargets() : detectedTargets
+        if let primary = currentTargets.first {
+            let targetPt = (settings.hackAimbotBone == .head) ? primary.headPointNorm : primary.chestPointNorm
+            let errX = Double(targetPt.x) - 0.50
+            let errY = Double(targetPt.y) - 0.50
+
+            if shouldRunAimbotNow {
+                let strength = min(max(settings.hackAimbotStrength, 0.15), 1.0)
+                let rawAimDx = errX * 150.0 * strength
+                let rawAimDy = errY * 115.0 * strength * (settings.invertY ? -1.0 : 1.0)
+                let clampedAimDx = min(max(Int(rawAimDx.rounded()), -28), 28)
+                let clampedAimDy = min(max(Int(rawAimDy.rounded()), -24), 24)
+                totalDx += clampedAimDx
+                totalDy += clampedAimDy
+            }
+
+            if settings.hackTriggerbotEnabled,
+               !isHoldingFireButton,
+               (!settings.hackTriggerbotRequireAds || isAdsActive) {
+                let hitBox = primary.boundingBoxNorm.insetBy(dx: -0.010, dy: -0.010)
+                let onCrosshair = hitBox.contains(CGPoint(x: 0.50, y: 0.50)) || hypot(errX, errY) <= 0.024
+                if onCrosshair && (now - lastTriggerbotShotAt) >= 0.095 {
+                    lastTriggerbotShotAt = now
+                    dispatcher.tapMouse(1)
+                }
+            }
+        }
+
+        if totalDx != 0 || totalDy != 0 {
+            dispatcher.sendMouseDelta(dx: totalDx, dy: totalDy)
+        }
     }
 
     private func loadSettings() {
@@ -3032,6 +3790,8 @@ final class ScumArkHudStore: ObservableObject {
     }
 
     private func releaseMovementAndCombatStates() {
+        if isHoldingFireButton { setCombatFireHeld(false) }
+        if isHoldingInteractButton { setInteractButtonHeld(false) }
         if autoRunActive { setAutoRun(false) }
         if adsToggledOn { toggleADSLock() }
         if leanState != .none { toggleLean(.none) }
@@ -3041,6 +3801,7 @@ final class ScumArkHudStore: ObservableObject {
         updateMovementTelemetry(forward: 0, strafe: 0, paceGear: 0)
         dispatcher.setJoystickKeys([])
         releaseInventoryStates()
+        syncHackEngineState()
     }
 
     private func releaseInventoryStates() {
@@ -4678,11 +5439,12 @@ final class ScumArkTouchCanvasView: UIView {
         }
         for id in priorButtons {
             switch id {
-            case .fireLeft, .fireRight: store.dispatcher.releaseMouse(1)
+            case .fireLeft, .fireRight: store.setCombatFireHeld(false)
             case .ads:
                 store.isHoldingADSButton = false
                 if !store.settings.adsToggleMode { store.dispatcher.releaseMouse(3) }
-            case .interact: store.dispatcher.releaseKey(.f)
+                store.syncHackEngineState()
+            case .interact: store.setInteractButtonHeld(false)
             case .reload: store.dispatcher.releaseKey(.r)
             case .jump: store.dispatcher.releaseKey(.space)
             case .leanLeft: if !store.settings.leanToggleMode { store.dispatcher.releaseKey(.q) }
@@ -4891,16 +5653,17 @@ final class ScumArkTouchCanvasView: UIView {
         buttonNodes[id]?.isHighlightedState = true
         switch id {
         case .fireLeft, .fireRight:
-            store.dispatcher.pressMouse(1)
+            store.setCombatFireHeld(true)
         case .ads:
             if store.settings.adsToggleMode {
                 store.toggleADSLock()
             } else {
                 store.isHoldingADSButton = true
                 store.dispatcher.pressMouse(3)
+                store.syncHackEngineState()
             }
         case .interact:
-            store.dispatcher.pressKey(.f)
+            store.setInteractButtonHeld(true)
         case .reload:
             reloadCheckWorkItem?.cancel()
             reloadCheckTriggered = false
@@ -4989,14 +5752,15 @@ final class ScumArkTouchCanvasView: UIView {
         buttonNodes[id]?.isHighlightedState = false
         switch id {
         case .fireLeft, .fireRight:
-            store.dispatcher.releaseMouse(1)
+            store.setCombatFireHeld(false)
         case .ads:
             if !store.settings.adsToggleMode {
                 store.isHoldingADSButton = false
                 store.dispatcher.releaseMouse(3)
+                store.syncHackEngineState()
             }
         case .interact:
-            store.dispatcher.releaseKey(.f)
+            store.setInteractButtonHeld(false)
             store.armPostInteractContainerHelper()
         case .reload:
             reloadCheckWorkItem?.cancel()
@@ -5603,6 +6367,16 @@ struct ScumArkTouchHUDLayer: View {
                     )
                     .ignoresSafeArea()
 
+                    // 1B. Live FPS Combat Hack Overlay (ESP Target Boxes, Aimbot FOV Circle, Laser Crosshair & 4x/8x Digital Sniper Scope)
+                    if store.overlayMode == .fps && !store.isEditingLayout {
+                        ScumCombatHackLiveOverlay(
+                            store: store,
+                            leftInset: effLeading,
+                            rightInset: effTrailing
+                        )
+                        .allowsHitTesting(false)
+                    }
+
                     // 2. Top Stack — 100% HIDDEN during Inventory/Loot mode so SCUM's VICINITY, CRAFTING, Pick Up All & HANDS are 0% covered!
                     VStack(spacing: 6) {
                         if !store.isInventoryMouseMode {
@@ -5687,6 +6461,7 @@ struct ScumArkTouchHUDLayer: View {
                            !store.showLockpickPanel,
                            !store.showChatSheet,
                            !store.showSettingsSheet,
+                           !store.showVipHackSheet,
                            !store.showLootRadarSheet {
                             Text(toast)
                                 .font(.caption2.weight(.semibold))
@@ -5703,7 +6478,7 @@ struct ScumArkTouchHUDLayer: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
                     // 2B. Direct Zero-Grid Loot POI Dots & Names right over SCUM's real Map (M) + Side Filter Rail in empty right margin
-                    if store.overlayMode == .map && !store.isEditingLayout && !store.showLootRadarSheet && !store.showSettingsSheet && !store.showChatSheet {
+                    if store.overlayMode == .map && !store.isEditingLayout && !store.showLootRadarSheet && !store.showSettingsSheet && !store.showVipHackSheet && !store.showChatSheet {
                         ScumGameMapPoiOverlay(
                             store: store,
                             leftInset: effLeading,
@@ -5737,6 +6512,12 @@ struct ScumArkTouchHUDLayer: View {
                     if store.showLootRadarSheet {
                         ScumLootRadarOverlay(store: store)
                             .zIndex(24)
+                    }
+
+                    // 5C. SCUM VIP Cloud Hack Suite Modal (ESP, AI Aimbot, 60Hz No-Recoil, Night Vision GPU, 4x/8x Scope)
+                    if store.showVipHackSheet {
+                        ScumVipHackOverlay(store: store)
+                            .zIndex(24.5)
                     }
 
                     // 6. Sensitivity, Display, Ping & Control Settings Sheet
@@ -6059,6 +6840,16 @@ struct ScumArkTouchHUDLayer: View {
         ) {
             store.toggleLockpickPanel()
         }
+        let hackCount = store.activeHackCount
+        hudPill(
+            title: hackCount > 0 ? "Hack \(hackCount)" : "Hack",
+            icon: "scope",
+            tint: hackCount > 0 ? .red : .pink,
+            highlighted: store.showVipHackSheet || hackCount > 0,
+            emphasized: true
+        ) {
+            store.openVipHackSheet()
+        }
         if store.isDrivingMode {
             hudPill(title: "Xuống Xe", icon: "car.fill", tint: .mint, highlighted: true) {
                 store.toggleDrivingMode()
@@ -6095,6 +6886,16 @@ struct ScumArkTouchHUDLayer: View {
             highlighted: store.showLockpickPanel || store.autoLockpickRunning
         ) {
             store.toggleLockpickPanel()
+        }
+        let hackCount = store.activeHackCount
+        hudPill(
+            title: compact ? (hackCount > 0 ? "\(hackCount)" : "Hack") : (hackCount > 0 ? "Hack \(hackCount)" : "Hack"),
+            icon: "scope",
+            tint: hackCount > 0 ? .red : .pink,
+            highlighted: store.showVipHackSheet || hackCount > 0,
+            emphasized: true
+        ) {
+            store.openVipHackSheet()
         }
         hudPill(
             title: store.isDrivingMode ? (compact ? "Lái" : "Đang lái") : (compact ? "" : "Xe"),
@@ -6964,6 +7765,663 @@ private struct ScumGameMapPoiOverlay: View {
         }
         .environment(\.colorScheme, .dark)
         .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: - Live FPS Combat Hack Overlay (ESP Boxes, Aimbot FOV Circle, Laser Crosshair & 4x/8x Digital Sniper Scope)
+
+private struct ScumCombatHackLiveOverlay: View {
+    @ObservedObject var store: ScumArkHudStore
+    let leftInset: CGFloat
+    let rightInset: CGFloat
+
+    var body: some View {
+        let notchSafe = store.settings.notchSafeFullScreen
+        let espOn = store.settings.hackEspEnabled
+        let aimbotOn = store.settings.hackAimbotEnabled
+        let triggerOn = store.settings.hackTriggerbotEnabled
+        let bone = store.settings.hackAimbotBone
+        let fovPt = CGFloat(store.settings.hackAimbotFovPt)
+        let crosshair = store.settings.hackCrosshairStyle
+        let targets = store.detectedTargets
+        let scopeMode = store.settings.hackDigitalScopeMode
+        let scopeActive = scopeMode.isActive(isAdsActive: store.isAdsActive)
+        let scopeZoom = Int(scopeMode.zoomFactor.rounded())
+        let scopeImg = store.digitalScopeCGImage
+
+        GeometryReader { proxy in
+            let leftCut = notchSafe ? leftInset : 0
+            let rightCut = notchSafe ? rightInset : 0
+            let activeW = max(1, proxy.size.width - leftCut - rightCut)
+            let activeH = max(1, proxy.size.height)
+            let centerX = leftCut + activeW * 0.50
+            let centerY = activeH * 0.50
+
+            ZStack {
+                // 1. High-Speed Canvas for FOV Circle, Real-Time ESP Bounding Boxes, Bone Snaplines & Laser Reticles
+                if espOn || aimbotOn || triggerOn || crosshair != .off {
+                    Canvas { context, _ in
+                        let center = CGPoint(x: centerX, y: centerY)
+
+                        // A. Aimbot FOV Ring
+                        if aimbotOn {
+                            let fovRect = CGRect(x: centerX - fovPt, y: centerY - fovPt, width: fovPt * 2, height: fovPt * 2)
+                            let locked = !targets.isEmpty
+                            let ringColor: Color = locked ? .green.opacity(0.78) : .red.opacity(0.45)
+                            context.stroke(
+                                Path(ellipseIn: fovRect),
+                                with: .color(ringColor),
+                                style: StrokeStyle(lineWidth: locked ? 1.4 : 1.0, dash: locked ? [] : [5, 4])
+                            )
+                        }
+
+                        // B. ESP Target Bounding Boxes, Bone Markers & Snaplines
+                        if espOn || aimbotOn {
+                            for (index, target) in targets.enumerated() {
+                                let isPrimary = (index == 0)
+                                let b = target.boundingBoxNorm
+                                let rect = CGRect(
+                                    x: leftCut + b.minX * activeW,
+                                    y: b.minY * activeH,
+                                    width: max(18, b.width * activeW),
+                                    height: max(26, b.height * activeH)
+                                )
+                                let boxColor: Color = isPrimary ? .green : .red
+
+                                // Outer dark shadow + tactical ESP frame
+                                context.stroke(Path(rect.insetBy(dx: -0.8, dy: -0.8)), with: .color(.black.opacity(0.82)), lineWidth: 2.2)
+                                context.stroke(Path(rect), with: .color(boxColor.opacity(0.92)), lineWidth: isPrimary ? 1.5 : 1.1)
+
+                                // Snapline from center crosshair to locked bone on primary target
+                                let boneNorm = (bone == .head) ? target.headPointNorm : target.chestPointNorm
+                                let bonePt = CGPoint(
+                                    x: leftCut + boneNorm.x * activeW,
+                                    y: boneNorm.y * activeH
+                                )
+                                if isPrimary && aimbotOn {
+                                    var snapPath = Path()
+                                    snapPath.move(to: center)
+                                    snapPath.addLine(to: bonePt)
+                                    context.stroke(snapPath, with: .color(.green.opacity(0.65)), style: StrokeStyle(lineWidth: 1.0, dash: [3, 2]))
+                                }
+
+                                // Locked Head/Chest Bone Dot
+                                let boneR: CGFloat = isPrimary ? 3.5 : 2.6
+                                let boneRect = CGRect(x: bonePt.x - boneR, y: bonePt.y - boneR, width: boneR * 2, height: boneR * 2)
+                                context.fill(Path(ellipseIn: boneRect), with: .color(.yellow))
+                                context.stroke(Path(ellipseIn: boneRect.insetBy(dx: -0.8, dy: -0.8)), with: .color(.black), lineWidth: 1.0)
+
+                                // Distance & Confidence Pill above ESP Box
+                                let labelText = "ĐỊCH \(target.estimatedDistanceMeters)m • \(Int((target.confidence * 100).rounded()))%"
+                                let pillW = max(66, CGFloat(labelText.count) * 4.7 + 10)
+                                let pillH: CGFloat = 13
+                                let pillRect = CGRect(
+                                    x: min(max(rect.midX - pillW / 2, leftCut + 4), leftCut + activeW - pillW - 4),
+                                    y: max(8, rect.minY - pillH - 3),
+                                    width: pillW,
+                                    height: pillH
+                                )
+                                let pillPath = Path(roundedRect: pillRect, cornerRadius: 4)
+                                context.fill(pillPath, with: .color(.black.opacity(0.80)))
+                                context.stroke(pillPath, with: .color(boxColor.opacity(0.90)), lineWidth: 0.8)
+                                context.draw(
+                                    Text(labelText).font(.system(size: 7.5, weight: .heavy)).foregroundColor(.white),
+                                    at: CGPoint(x: pillRect.midX, y: pillRect.midY)
+                                )
+                            }
+                        }
+
+                        // C. Always-On Precision Laser Crosshair
+                        switch crosshair {
+                        case .off:
+                            break
+                        case .redDot:
+                            let outer = CGRect(x: centerX - 3.6, y: centerY - 3.6, width: 7.2, height: 7.2)
+                            let inner = CGRect(x: centerX - 2.3, y: centerY - 2.3, width: 4.6, height: 4.6)
+                            context.fill(Path(ellipseIn: outer), with: .color(.black.opacity(0.85)))
+                            context.fill(Path(ellipseIn: inner), with: .color(.red))
+                        case .precisionCross:
+                            var cross = Path()
+                            let gap: CGFloat = 3.5
+                            let arm: CGFloat = 9.5
+                            cross.move(to: CGPoint(x: centerX - gap - arm, y: centerY))
+                            cross.addLine(to: CGPoint(x: centerX - gap, y: centerY))
+                            cross.move(to: CGPoint(x: centerX + gap, y: centerY))
+                            cross.addLine(to: CGPoint(x: centerX + gap + arm, y: centerY))
+                            cross.move(to: CGPoint(x: centerX, y: centerY - gap - arm))
+                            cross.addLine(to: CGPoint(x: centerX, y: centerY - gap))
+                            cross.move(to: CGPoint(x: centerX, y: centerY + gap))
+                            cross.addLine(to: CGPoint(x: centerX, y: centerY + gap + arm))
+                            context.stroke(cross, with: .color(.black.opacity(0.85)), lineWidth: 2.4)
+                            context.stroke(cross, with: .color(.green), lineWidth: 1.3)
+                            let dot = CGRect(x: centerX - 1.3, y: centerY - 1.3, width: 2.6, height: 2.6)
+                            context.fill(Path(ellipseIn: dot), with: .color(.green))
+                        case .bowSniperDrop:
+                            var sPath = Path()
+                            sPath.move(to: CGPoint(x: centerX - 12, y: centerY))
+                            sPath.addLine(to: CGPoint(x: centerX - 3, y: centerY))
+                            sPath.move(to: CGPoint(x: centerX + 3, y: centerY))
+                            sPath.addLine(to: CGPoint(x: centerX + 12, y: centerY))
+                            sPath.move(to: CGPoint(x: centerX, y: centerY + 3))
+                            sPath.addLine(to: CGPoint(x: centerX, y: centerY + 26))
+                            for dropY in [9.0, 16.0, 23.0] {
+                                let tickW: CGFloat = dropY == 16.0 ? 5.0 : 3.2
+                                sPath.move(to: CGPoint(x: centerX - tickW, y: centerY + dropY))
+                                sPath.addLine(to: CGPoint(x: centerX + tickW, y: centerY + dropY))
+                            }
+                            context.stroke(sPath, with: .color(.black.opacity(0.85)), lineWidth: 2.2)
+                            context.stroke(sPath, with: .color(.cyan), lineWidth: 1.2)
+                            let cDot = CGRect(x: centerX - 1.6, y: centerY - 1.6, width: 3.2, height: 3.2)
+                            context.fill(Path(ellipseIn: cDot), with: .color(.red))
+                        }
+                    }
+                }
+
+                // 2. Live 4x / 8x Digital Sniper Scope Picture-in-Picture (PiP)
+                if scopeActive {
+                    let scopeSize: CGFloat = 112
+                    let scopeCenterX = min(leftCut + activeW - scopeSize / 2 - 84, centerX + 122)
+                    let scopeCenterY = max(scopeSize / 2 + 44, centerY - 68)
+
+                    ZStack {
+                        if let cg = scopeImg {
+                            Image(decorative: cg, scale: 1.0)
+                                .resizable()
+                                .interpolation(.none)
+                                .scaledToFill()
+                                .frame(width: scopeSize, height: scopeSize)
+                                .clipShape(Circle())
+                        } else {
+                            Circle()
+                                .fill(Color.black.opacity(0.62))
+                                .frame(width: scopeSize, height: scopeSize)
+                        }
+
+                        // Mil-Dot Sniper Reticle Overlay inside Scope
+                        Canvas { ctx, sz in
+                            let mid = CGPoint(x: sz.width / 2, y: sz.height / 2)
+                            var cross = Path()
+                            cross.move(to: CGPoint(x: 8, y: mid.y))
+                            cross.addLine(to: CGPoint(x: sz.width - 8, y: mid.y))
+                            cross.move(to: CGPoint(x: mid.x, y: 8))
+                            cross.addLine(to: CGPoint(x: mid.x, y: sz.height - 8))
+                            ctx.stroke(cross, with: .color(.green.opacity(0.75)), lineWidth: 0.9)
+                            let cDot = CGRect(x: mid.x - 1.8, y: mid.y - 1.8, width: 3.6, height: 3.6)
+                            ctx.fill(Path(ellipseIn: cDot), with: .color(.red))
+                        }
+                        .frame(width: scopeSize, height: scopeSize)
+
+                        Circle()
+                            .stroke(Color.green.opacity(0.88), lineWidth: 1.8)
+                            .frame(width: scopeSize, height: scopeSize)
+
+                        Text("ZOOM \(scopeZoom)X")
+                            .font(.system(size: 8, weight: .heavy))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.green, in: Capsule())
+                            .offset(y: scopeSize / 2 - 8)
+                    }
+                    .position(x: scopeCenterX, y: scopeCenterY)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - SCUM VIP Cloud Hack Menu Modal (0 Emojis, 4 Sub-Tabs: Aimbot & ESP, No-Recoil, Night Vision & Scope, Macros)
+
+private struct ScumVipHackOverlay: View {
+    @ObservedObject var store: ScumArkHudStore
+
+    private let tabTitles = [
+        "Aimbot & ESP",
+        "Kìm Tâm & Bắn",
+        "Sáng Đêm & Ngắm",
+        "Tiện Ích Hack"
+    ]
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.55)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    store.showVipHackSheet = false
+                    store.refreshGyroState()
+                }
+
+            VStack(spacing: 8) {
+                // Header Row
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("BẢNG HACK SCUM VIP (CLOUD STREAM)")
+                            .font(.system(size: 12, weight: .heavy))
+                            .foregroundStyle(.white)
+                        Text("Đọc hình ảnh CVPixelBuffer 60FPS & điều hướng chuột trực tiếp — Đang bật \(store.activeHackCount) tính năng")
+                            .font(.system(size: 8.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.72))
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        store.applyFullPvpHackCombo()
+                    } label: {
+                        Text("Bật Full Combo PvP")
+                            .font(.system(size: 9.5, weight: .heavy))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Color.green, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        store.disableAllHacks()
+                    } label: {
+                        Text("Tắt Hết")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(Color.red.opacity(0.72), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        store.showVipHackSheet = false
+                        store.refreshGyroState()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 24, height: 24)
+                            .background(Color.white.opacity(0.16), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                // 4 Sub-Tab Switcher
+                HStack(spacing: 4) {
+                    ForEach(0..<tabTitles.count, id: \.self) { idx in
+                        let selected = (store.vipHackTab == idx)
+                        Button {
+                            store.vipHackTab = idx
+                        } label: {
+                            Text(tabTitles[idx])
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(selected ? .black : .white.opacity(0.88))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5.5)
+                                .background(
+                                    selected ? Color.red : Color.white.opacity(0.09),
+                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // Sub-Tab Body
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        switch store.vipHackTab {
+                        case 0:
+                            aimbotEspTabContent
+                        case 1:
+                            noRecoilRapidFireTabContent
+                        case 2:
+                            nightVisionScopeTabContent
+                        default:
+                            utilityMacroTabContent
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+            .padding(12)
+            .frame(width: 536, height: 326)
+            .background(Color(red: 0.07, green: 0.08, blue: 0.11).opacity(0.96), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .stroke(Color.red.opacity(0.45), lineWidth: 1.1)
+            )
+        }
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
+    }
+
+    private var aimbotEspTabContent: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            hackToggleRow(
+                title: "ESP Khung Địch & Khoảng Cách (CVPixelBuffer Vision)",
+                subtitle: "Tự động đóng khung mục tiêu, chấm đầu/ngực và báo cự ly mét trong vùng tâm",
+                isOn: Binding(
+                    get: { store.settings.hackEspEnabled },
+                    set: { store.settings.hackEspEnabled = $0; store.saveSettings() }
+                )
+            )
+
+            hackToggleRow(
+                title: "AI Aimbot Khóa Tâm Tự Động 60Hz",
+                subtitle: "Tự động kéo tâm chuột bám theo đầu hoặc ngực mục tiêu trong vòng FOV",
+                isOn: Binding(
+                    get: { store.settings.hackAimbotEnabled },
+                    set: { store.settings.hackAimbotEnabled = $0; store.saveSettings() }
+                )
+            )
+
+            HStack(spacing: 6) {
+                Text("Kích hoạt Aimbot:")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                Spacer()
+                ForEach(ScumAimbotActivationMode.allCases) { mode in
+                    let sel = (store.settings.hackAimbotActivation == mode)
+                    Button {
+                        store.settings.hackAimbotActivation = mode
+                        store.saveSettings()
+                    } label: {
+                        Text(mode.label)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(sel ? .black : .white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(sel ? Color.green : Color.white.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text("Điểm khóa mục tiêu:")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                Spacer()
+                ForEach(ScumAimbotBone.allCases) { bone in
+                    let sel = (store.settings.hackAimbotBone == bone)
+                    Button {
+                        store.settings.hackAimbotBone = bone
+                        store.saveSettings()
+                    } label: {
+                        Text(bone.label)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(sel ? .black : .white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(sel ? Color.yellow : Color.white.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            hackSliderRow(
+                title: "Bán kính vòng FOV Aimbot",
+                valueText: "\(Int(store.settings.hackAimbotFovPt)) pt",
+                value: Binding(
+                    get: { store.settings.hackAimbotFovPt },
+                    set: { store.settings.hackAimbotFovPt = $0; store.saveSettings() }
+                ),
+                range: 35...150
+            )
+
+            hackSliderRow(
+                title: "Lực hút khóa tâm (Aimbot Speed)",
+                valueText: "\(Int((store.settings.hackAimbotStrength * 100).rounded()))%",
+                value: Binding(
+                    get: { store.settings.hackAimbotStrength },
+                    set: { store.settings.hackAimbotStrength = $0; store.saveSettings() }
+                ),
+                range: 0.20...1.00
+            )
+
+            hackToggleRow(
+                title: "Triggerbot Tự Bắn Khi Tâm Chạm Địch",
+                subtitle: "Tự động nhấp cò ngay khi tâm ngắm đi qua người mục tiêu",
+                isOn: Binding(
+                    get: { store.settings.hackTriggerbotEnabled },
+                    set: { store.settings.hackTriggerbotEnabled = $0; store.saveSettings() }
+                )
+            )
+        }
+    }
+
+    private var noRecoilRapidFireTabContent: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            hackToggleRow(
+                title: "No-Recoil Kìm Tâm Chống Giật 60Hz",
+                subtitle: "Tự động ghìm chuột xuống theo nhịp xả đạn khi giữ nút BẮN",
+                isOn: Binding(
+                    get: { store.settings.hackNoRecoilEnabled },
+                    set: { store.settings.hackNoRecoilEnabled = $0; store.saveSettings() }
+                )
+            )
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Cấu hình súng SCUM (Chạm để nạp thông số ghìm tâm):")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.82))
+                HStack(spacing: 4) {
+                    ForEach(ScumRecoilWeaponPreset.allCases) { preset in
+                        let sel = (store.settings.hackRecoilWeapon == preset)
+                        Button {
+                            store.selectRecoilWeaponPreset(preset)
+                        } label: {
+                            Text(preset.label)
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(sel ? .black : .white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4.5)
+                                .background(sel ? Color.orange : Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            hackSliderRow(
+                title: "Lực ghìm tâm dọc (Vertical Recoil)",
+                valueText: String(format: "%.1f px/nhịp", store.settings.hackNoRecoilVertical),
+                value: Binding(
+                    get: { store.settings.hackNoRecoilVertical },
+                    set: {
+                        store.settings.hackNoRecoilVertical = $0
+                        store.settings.hackRecoilWeapon = .custom
+                        store.saveSettings()
+                    }
+                ),
+                range: 0.5...22.0
+            )
+
+            hackSliderRow(
+                title: "Bù giật ngang (Horizontal Drift)",
+                valueText: String(format: "%+.1f px/nhịp", store.settings.hackNoRecoilHorizontal),
+                value: Binding(
+                    get: { store.settings.hackNoRecoilHorizontal },
+                    set: {
+                        store.settings.hackNoRecoilHorizontal = $0
+                        store.settings.hackRecoilWeapon = .custom
+                        store.saveSettings()
+                    }
+                ),
+                range: -8.0...8.0
+            )
+
+            hackToggleRow(
+                title: "Rapid-Fire Bắn Liên Thanh Cho Súng Đơn / Lục (18 CPS)",
+                subtitle: "Giữ nút BẮN để tự nhấp cò siêu tốc cho súng lục, M1 Garand, SVD, Shotgun",
+                isOn: Binding(
+                    get: { store.settings.hackRapidFireEnabled },
+                    set: { store.settings.hackRapidFireEnabled = $0; store.saveSettings() }
+                )
+            )
+        }
+    }
+
+    private var nightVisionScopeTabContent: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Hack Thị Giác GPU (Sáng Ban Đêm / Lọc Bụi Rậm / Kính Đêm NVG):")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                HStack(spacing: 5) {
+                    ForEach(ScumVisualHackMode.allCases) { mode in
+                        let sel = (store.settings.hackVisualMode == mode)
+                        Button {
+                            store.settings.hackVisualMode = mode
+                            store.saveSettings()
+                        } label: {
+                            Text(mode.label)
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(sel ? .black : .white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(sel ? Color.green : Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            hackSliderRow(
+                title: "Cường độ tăng sáng ban đêm & hầm tối",
+                valueText: "\(Int((store.settings.hackNightVisionIntensity * 100).rounded()))%",
+                value: Binding(
+                    get: { store.settings.hackNightVisionIntensity },
+                    set: { store.settings.hackNightVisionIntensity = $0; store.saveSettings() }
+                ),
+                range: 0.25...1.00
+            )
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Tâm Laser Cố Định Giữa Màn Hình (Bắn Cung & Súng Không Cần Ngắm):")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                HStack(spacing: 5) {
+                    ForEach(ScumLaserCrosshairStyle.allCases) { style in
+                        let sel = (store.settings.hackCrosshairStyle == style)
+                        Button {
+                            store.settings.hackCrosshairStyle = style
+                            store.saveSettings()
+                        } label: {
+                            Text(style.label)
+                                .font(.system(size: 9.5, weight: .bold))
+                                .foregroundStyle(sel ? .black : .white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(sel ? Color.cyan : Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Ống Ngắm Số Phóng Đại 4x / 8x Trực Tiếp Từ Luồng Video (Sniper PiP):")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                HStack(spacing: 4) {
+                    ForEach(ScumDigitalScopeMode.allCases) { mode in
+                        let sel = (store.settings.hackDigitalScopeMode == mode)
+                        Button {
+                            store.settings.hackDigitalScopeMode = mode
+                            store.saveSettings()
+                        } label: {
+                            Text(mode.label)
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(sel ? .black : .white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(sel ? Color.yellow : Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private var utilityMacroTabContent: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            hackToggleRow(
+                title: "Auto-Spam F Nhặt Đồ & Chặt Cây Siêu Tốc (25Hz)",
+                subtitle: "Giữ nút F để tự động nhấp phím F 25 lần/giây gom sạch đồ dưới đất",
+                isOn: Binding(
+                    get: { store.settings.hackAutoSpamFEnabled },
+                    set: { store.settings.hackAutoSpamFEnabled = $0; store.saveSettings() }
+                )
+            )
+
+            HStack(spacing: 8) {
+                Button {
+                    store.showVipHackSheet = false
+                    store.toggleLockpickPanel()
+                } label: {
+                    Text("Mở Bot Cậy Khóa Vàng AI 60FPS")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.yellow, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    store.showVipHackSheet = false
+                    store.openLootRadar(tab: 0)
+                } label: {
+                    Text("Mở Radar Dẫn Đường Điểm Loot")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(Color.green, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func hackToggleRow(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 1.5) {
+                Text(title)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                Text(subtitle)
+                    .font(.system(size: 8.5, weight: .regular))
+                    .foregroundStyle(.white.opacity(0.68))
+            }
+            Spacer(minLength: 4)
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .tint(.green)
+                .scaleEffect(0.82)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func hackSliderRow(title: String, valueText: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                Spacer()
+                Text(valueText)
+                    .font(.system(size: 9.5, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.green)
+            }
+            Slider(value: value, in: range)
+                .tint(.red)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 

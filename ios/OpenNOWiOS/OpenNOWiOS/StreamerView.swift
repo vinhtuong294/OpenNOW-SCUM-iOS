@@ -839,8 +839,16 @@ struct StreamerView: View {
                 coordinator.bindScumVisionSensors(
                     lockpickSensor: scumHudStore.lockpickVisionSensor,
                     inventoryWatcher: scumHudStore.inventoryWatcher,
+                    aimbotSensor: scumHudStore.aimbotVisionSensor,
                     frameSampler: scumHudStore.liveFrameSampler
                 )
+                coordinator.setScumVisualHack(
+                    mode: scumHudStore.settings.hackVisualMode,
+                    intensity: scumHudStore.settings.hackNightVisionIntensity
+                )
+                scumHudStore.onVisualHackChanged = { [weak coordinator] mode, intensity in
+                    coordinator?.setScumVisualHack(mode: mode, intensity: intensity)
+                }
                 scumHudStore.livePingMsProvider = { [weak coordinator] in
                     coordinator?.currentPingMs ?? 120
                 }
@@ -3376,16 +3384,27 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
         session.touchProvisioned == true
     }
 
+    private var scumVisualHackMode: ScumVisualHackMode = .off
+    private var scumNightVisionIntensity: Double = 0.80
+
     func bindScumVisionSensors(
         lockpickSensor: ScumLockpickVisionSensor,
         inventoryWatcher: ScumPostInteractInventoryWatcher,
+        aimbotSensor: ScumVisionAimbotSensor? = nil,
         frameSampler: ScumLiveFrameSampler? = nil
     ) {
-        videoSink.onLockpickPixelBuffer = { [weak lockpickSensor, weak inventoryWatcher, weak frameSampler] pixelBuffer in
+        videoSink.onLockpickPixelBuffer = { [weak lockpickSensor, weak inventoryWatcher, weak aimbotSensor, weak frameSampler] pixelBuffer in
             lockpickSensor?.ingestPixelBuffer(pixelBuffer)
             inventoryWatcher?.ingestPixelBuffer(pixelBuffer)
+            aimbotSensor?.ingestPixelBuffer(pixelBuffer)
             frameSampler?.ingest(pixelBuffer)
         }
+    }
+
+    func setScumVisualHack(mode: ScumVisualHackMode, intensity: Double) {
+        scumVisualHackMode = mode
+        scumNightVisionIntensity = min(max(intensity, 0.20), 1.0)
+        renderer?.setScumVisualHack(mode: mode, intensity: scumNightVisionIntensity)
     }
 
     func toggleControlsPanel() {
@@ -3977,6 +3996,7 @@ final class NativeStreamCoordinator: NSObject, ObservableObject {
         renderer.setVideoCodec(selectedCodec)
         renderer.setStretchStreamToFill(streamerPreferences.stretchStreamToFill)
         renderer.setStreamSharpening(enabled: streamSharpeningEnabled, amount: streamSharpeningAmount)
+        renderer.setScumVisualHack(mode: scumVisualHackMode, intensity: scumNightVisionIntensity)
         renderer.setViewportTransform(scale: streamZoomScale, offset: streamZoomOffset)
         renderer.setVideoEffects(upscaling: liveSettings.metalFXUpscalingEnabled, metal4: liveSettings.metal4Enabled)
         attachCurrentVideoSinkIfNeeded()
@@ -6314,6 +6334,8 @@ private final class NativeStreamRenderView: UIView {
     private var videoCodec: NativeStreamVideoCodec = .h264
     private var streamSharpeningEnabled = false
     private var streamSharpeningAmount = 0.25
+    private var scumVisualHackMode: ScumVisualHackMode = .off
+    private var scumNightVisionIntensity = 0.80
     private var metal4Enabled = false
     private var upscalingEnabled = false
     private var streamFPS = 60
@@ -6470,6 +6492,17 @@ private final class NativeStreamRenderView: UIView {
         updateRendererVisibility()
     }
 
+    func setScumVisualHack(mode: ScumVisualHackMode, intensity: Double) {
+        scumVisualHackMode = mode
+        scumNightVisionIntensity = min(max(intensity, 0.20), 1.0)
+        if shouldRequestFilteredRenderer {
+            ensureFilteredMetalView()
+        }
+        filteredMetalView?.scumVisualHackMode = mode
+        filteredMetalView?.scumNightVisionIntensity = scumNightVisionIntensity
+        updateRendererVisibility()
+    }
+
     func setViewportTransform(scale: CGFloat, offset: CGSize) {
         viewportTransformScale = min(max(scale, 1), 3)
         viewportTransformOffset = viewportTransformScale <= 1.001 ? .zero : offset
@@ -6488,7 +6521,7 @@ private final class NativeStreamRenderView: UIView {
     }
 
     private var shouldRequestFilteredRenderer: Bool {
-        upscalingEnabled || nativeStreamShouldUseFilteredRenderer(
+        scumVisualHackMode != .off || upscalingEnabled || nativeStreamShouldUseFilteredRenderer(
             osMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
             videoCodec: videoCodec,
             streamSharpeningEnabled: streamSharpeningEnabled,
@@ -6510,6 +6543,8 @@ private final class NativeStreamRenderView: UIView {
         filtered.frame = videoContainerView.bounds
         filtered.stretchToFill = stretchStreamToFill
         filtered.sharpeningAmount = streamSharpeningEnabled ? streamSharpeningAmount : 0
+        filtered.scumVisualHackMode = scumVisualHackMode
+        filtered.scumNightVisionIntensity = scumNightVisionIntensity
         filtered.setStreamFrameRate(streamFPS)
         filtered.setVideoEffects(upscaling: upscalingEnabled, metal4: metal4Enabled)
         filtered.isHidden = true
@@ -6658,6 +6693,8 @@ enum NativeStreamHDRTransfer {
 private final class NativeStreamFilteredMetalView: UIView, MTKViewDelegate {
     var stretchToFill = false
     var sharpeningAmount = 0.0
+    var scumVisualHackMode: ScumVisualHackMode = .off
+    var scumNightVisionIntensity = 0.80
 
     private let commandQueue: MTLCommandQueue
     private let metal4Presentation: NativeStreamMetal4Presentation
@@ -6697,6 +6734,10 @@ private final class NativeStreamFilteredMetalView: UIView, MTKViewDelegate {
         effectsGeneration &+= 1
     }
     private let sharpeningFilter = CIFilter(name: "CISharpenLuminance")
+    private let gammaFilter = CIFilter(name: "CIGammaAdjust")
+    private let shadowHighlightFilter = CIFilter(name: "CIHighlightShadowAdjust")
+    private let colorControlsFilter = CIFilter(name: "CIColorControls")
+    private let colorMatrixFilter = CIFilter(name: "CIColorMatrix")
     private var colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private var hdrTransfer = NativeStreamHDRTransfer.sdr
     private let mtkView: MTKView
@@ -6871,7 +6912,8 @@ private final class NativeStreamFilteredMetalView: UIView, MTKViewDelegate {
             })
             queuedMetal4Presentation = true
         }
-        let useDirectHDRPath = NativeStreamVideoEffectsPolicy.canUseDirectHDRPath(
+        let visualHackActive = (scumVisualHackMode != .off)
+        let useDirectHDRPath = !visualHackActive && NativeStreamVideoEffectsPolicy.canUseDirectHDRPath(
             upscalingEnabled: shouldUpscale, upscaleEligible: upscaleSize != nil,
             sharpeningAmount: sharpeningAmount
         )
@@ -6911,7 +6953,7 @@ private final class NativeStreamFilteredMetalView: UIView, MTKViewDelegate {
         if #available(iOS 26.0, *) {
             preferMetal4Effects = presentationFrame != nil && metal4EffectsStorage != nil
         } else { preferMetal4Effects = false }
-        let direct = !preferMetal4Effects && hdrTransfer != .hlg && !shouldUpscale && sharpeningAmount <= 0.001 && view.currentRenderPassDescriptor.map {
+        let direct = !visualHackActive && !preferMetal4Effects && hdrTransfer != .hlg && !shouldUpscale && sharpeningAmount <= 0.001 && view.currentRenderPassDescriptor.map {
             directHDR?.encode(buffer: pixelBuffer, commandBuffer: commandBuffer,
                 descriptor: $0, destination: destination) == true
         } == true
@@ -6927,7 +6969,7 @@ private final class NativeStreamFilteredMetalView: UIView, MTKViewDelegate {
                     if self.upscalingEnabled { self.finishEffects(failed: error != nil) }
                 }
             }
-            if #available(iOS 26.0, *), metal4Enabled && !metal4Disabled,
+            if #available(iOS 26.0, *), !visualHackActive, metal4Enabled && !metal4Disabled,
                let effects = metal4EffectsStorage as? NativeStreamMetal4EffectsRenderer,
                let presentationFrame,
                effects.submit(buffer: pixelBuffer, destination: destination, upscale: shouldUpscale,
@@ -6952,7 +6994,7 @@ private final class NativeStreamFilteredMetalView: UIView, MTKViewDelegate {
 
             let sourceImage = CIImage(cvPixelBuffer: pixelBuffer)
             let sourceExtent = sourceImage.extent
-            let filteredImage: CIImage = {
+            let sharpenedImage: CIImage = {
                 let normalizedAmount = min(max(sharpeningAmount, 0), 1)
                 guard normalizedAmount > 0.001,
                       let filter = sharpeningFilter else {
@@ -6961,6 +7003,69 @@ private final class NativeStreamFilteredMetalView: UIView, MTKViewDelegate {
                 filter.setValue(sourceImage, forKey: kCIInputImageKey)
                 filter.setValue(normalizedAmount, forKey: kCIInputSharpnessKey)
                 return (filter.outputImage ?? sourceImage).cropped(to: sourceExtent)
+            }()
+            let filteredImage: CIImage = {
+                guard visualHackActive else { return sharpenedImage }
+                let p = min(max(scumNightVisionIntensity, 0.20), 1.0)
+                var img = sharpenedImage
+                switch scumVisualHackMode {
+                case .off:
+                    return img
+                case .nightVision:
+                    if let g = gammaFilter {
+                        g.setValue(img, forKey: kCIInputImageKey)
+                        g.setValue(max(0.28, 0.72 - p * 0.42), forKey: "inputPower")
+                        img = (g.outputImage ?? img).cropped(to: sourceExtent)
+                    }
+                    if let sh = shadowHighlightFilter {
+                        sh.setValue(img, forKey: kCIInputImageKey)
+                        sh.setValue(min(1.0, 0.55 + p * 0.45), forKey: "inputShadowAmount")
+                        sh.setValue(0.86, forKey: "inputHighlightAmount")
+                        img = (sh.outputImage ?? img).cropped(to: sourceExtent)
+                    }
+                    if let cc = colorControlsFilter {
+                        cc.setValue(img, forKey: kCIInputImageKey)
+                        cc.setValue(0.04 + p * 0.07, forKey: kCIInputBrightnessKey)
+                        cc.setValue(1.08 + p * 0.16, forKey: kCIInputContrastKey)
+                        cc.setValue(1.10, forKey: kCIInputSaturationKey)
+                        img = (cc.outputImage ?? img).cropped(to: sourceExtent)
+                    }
+                    return img
+                case .thermalBush:
+                    if let g = gammaFilter {
+                        g.setValue(img, forKey: kCIInputImageKey)
+                        g.setValue(max(0.36, 0.74 - p * 0.34), forKey: "inputPower")
+                        img = (g.outputImage ?? img).cropped(to: sourceExtent)
+                    }
+                    if let cc = colorControlsFilter {
+                        cc.setValue(img, forKey: kCIInputImageKey)
+                        cc.setValue(0.03 + p * 0.05, forKey: kCIInputBrightnessKey)
+                        cc.setValue(1.18 + p * 0.24, forKey: kCIInputContrastKey)
+                        cc.setValue(1.38 + p * 0.32, forKey: kCIInputSaturationKey)
+                        img = (cc.outputImage ?? img).cropped(to: sourceExtent)
+                    }
+                    if let sf = sharpeningFilter {
+                        sf.setValue(img, forKey: kCIInputImageKey)
+                        sf.setValue(0.65 + p * 0.35, forKey: kCIInputSharpnessKey)
+                        img = (sf.outputImage ?? img).cropped(to: sourceExtent)
+                    }
+                    return img
+                case .greenNvg:
+                    if let g = gammaFilter {
+                        g.setValue(img, forKey: kCIInputImageKey)
+                        g.setValue(max(0.26, 0.66 - p * 0.38), forKey: "inputPower")
+                        img = (g.outputImage ?? img).cropped(to: sourceExtent)
+                    }
+                    if let cm = colorMatrixFilter {
+                        cm.setValue(img, forKey: kCIInputImageKey)
+                        cm.setValue(CIVector(x: 0.08, y: 0.14, z: 0.04, w: 0), forKey: "inputRVector")
+                        cm.setValue(CIVector(x: 0.28, y: 0.92, z: 0.18, w: 0), forKey: "inputGVector")
+                        cm.setValue(CIVector(x: 0.06, y: 0.18, z: 0.08, w: 0), forKey: "inputBVector")
+                        cm.setValue(CIVector(x: 0, y: 0.03 * p, z: 0, w: 0), forKey: "inputBiasVector")
+                        img = (cm.outputImage ?? img).cropped(to: sourceExtent)
+                    }
+                    return img
+                }
             }()
             let targetBounds = CGRect(origin: .zero, size: view.drawableSize)
             let destination = stretchToFill
