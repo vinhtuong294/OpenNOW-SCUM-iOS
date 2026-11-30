@@ -5,6 +5,10 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: scum-ios-macos26-ipa
+  cancel-in-progress: true
+
 jobs:
   build-ios-ipa:
     runs-on: macos-26

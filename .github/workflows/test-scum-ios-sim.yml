@@ -1,10 +1,11 @@
 name: Test SCUM iOS HUD on Simulator
 
 on:
-  workflow_run:
-    workflows: ["Build OpenNOW SCUM iOS IPA"]
-    types: [completed]
   workflow_dispatch:
+
+concurrency:
+  group: scum-ios-macos26-sim
+  cancel-in-progress: true
 
 jobs:
   simulator-test:
