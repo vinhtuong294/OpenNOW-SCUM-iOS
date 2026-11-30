@@ -9,7 +9,7 @@ concurrency:
 
 jobs:
   simulator-test:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 20
     steps:
       - name: Checkout source
