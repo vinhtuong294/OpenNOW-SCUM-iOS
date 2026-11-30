@@ -2122,10 +2122,9 @@ final class ScumArkTouchHUDTests: XCTestCase {
         let guide = try XCTUnwrap(ScumLootIntelligenceDB.matchingBuildingGuide(for: policeC3))
         XCTAssertEqual(guide.id, "police")
 
-        // 2. Settings persistence for new Loot GPS toggles (backwards-compatible with legacy JSON `{}`)
+        // 2. Settings persistence for new Loot GPS compass toggle (backwards-compatible with legacy JSON `{}`)
         let legacy = try JSONDecoder().decode(ScumArkSettings.self, from: Data("{}".utf8))
         XCTAssertTrue(legacy.showLootCompassBar)
-        XCTAssertTrue(legacy.showLootMiniRadar)
 
         // 3. Sub-sector calibration (`setPlayerPosition`) + live Dead-Reckoning GPS countdown across sector border!
         let store = ScumArkHudStore()

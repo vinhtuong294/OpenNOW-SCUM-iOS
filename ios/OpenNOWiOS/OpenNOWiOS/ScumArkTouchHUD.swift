@@ -1610,7 +1610,6 @@ struct ScumArkSettings: Codable, Equatable {
     var currentMapSector: String = "B2"
     var preferredLootNeed: ScumLootNeedCategory = .policeEarlyGuns
     var showLootCompassBar: Bool = true
-    var showLootMiniRadar: Bool = true
     var invertY: Bool = false
     var hudOpacity: Double = 0.30
     var buttonScale: Double = 0.88
@@ -1650,7 +1649,6 @@ struct ScumArkSettings: Codable, Equatable {
         currentMapSector = try c.decodeIfPresent(String.self, forKey: .currentMapSector) ?? "B2"
         preferredLootNeed = try c.decodeIfPresent(ScumLootNeedCategory.self, forKey: .preferredLootNeed) ?? .policeEarlyGuns
         showLootCompassBar = try c.decodeIfPresent(Bool.self, forKey: .showLootCompassBar) ?? true
-        showLootMiniRadar = try c.decodeIfPresent(Bool.self, forKey: .showLootMiniRadar) ?? true
         invertY = try c.decodeIfPresent(Bool.self, forKey: .invertY) ?? false
         hudOpacity = try c.decodeIfPresent(Double.self, forKey: .hudOpacity) ?? 0.30
         buttonScale = try c.decodeIfPresent(Double.self, forKey: .buttonScale) ?? 0.88
@@ -5627,24 +5625,7 @@ struct ScumArkTouchHUDLayer: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
 
-                    // 2B. Top-Left Heading-Up Tactical Mini-Radar (only when a Loot destination is pinned & enabled)
-                    if let route = store.pinnedLootWaypoint,
-                       store.settings.showLootMiniRadar,
-                       !store.isInventoryMouseMode,
-                       !store.showLockpickPanel,
-                       !store.showExtraDrawer,
-                       !store.showLootRadarSheet,
-                       !store.showSettingsSheet,
-                       !store.showChatSheet,
-                       !store.isEditingLayout {
-                        let radarTopY: CGFloat = cleanCenteredTop ? 12 : 66
-                        ScumLiveMiniRadarView(store: store, targetRoute: route)
-                            .padding(.top, radarTopY)
-                            .padding(.leading, max(effLeading + 10, 12))
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    }
-
-                    // 2C. 1-Swipe GPS Position & Heading Calibration Grid directly over SCUM's real Map (M)
+                    // 2B. 1-Swipe GPS Position & Heading Calibration Grid directly over SCUM's real Map (M)
                     if store.overlayMode == .map && store.isCalibratingOnGameMap && !store.isEditingLayout {
                         ScumGameMapCalibrationOverlay(store: store)
                             .zIndex(18)
@@ -5749,42 +5730,17 @@ struct ScumArkTouchHUDLayer: View {
 
     private func pinnedWaypointBanner(route: ScumLootRouteResult, screenWidth: CGFloat) -> some View {
         let arrived = route.distanceKm < 0.18
-        return VStack(spacing: 3) {
+        return VStack(spacing: 2.5) {
             if store.settings.showLootCompassBar {
                 ScumLiveCompassTapeView(
                     headingDeg: store.estimatedHeadingDeg,
                     targetBearingDeg: Double(route.bearingDegrees),
                     headingCalibrated: store.headingCalibrated,
-                    width: screenWidth < 760 ? 220 : 272
+                    width: screenWidth < 760 ? 196 : 236
                 )
             }
 
             pinnedWaypointTopCapsule(route: route, screenWidth: screenWidth, arrived: arrived)
-
-            if arrived, let guide = ScumLootIntelligenceDB.matchingBuildingGuide(for: route.poi) {
-                HStack(spacing: 6) {
-                    Text("Nhận diện: \(guide.exteriorCue)")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .lineLimit(1)
-                    Button {
-                        store.pinNextNearestLootStop()
-                    } label: {
-                        Text("Điểm tiếp")
-                            .font(.system(size: 8.5, weight: .heavy))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2.5)
-                            .background(Color.green, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 3.5)
-                .frame(maxWidth: screenWidth < 760 ? 340 : 420)
-                .background(Color.black.opacity(0.78), in: Capsule())
-                .overlay(Capsule().stroke(Color.green.opacity(0.75), lineWidth: 0.9))
-            }
 
             if store.showHeadingSyncBar {
                 headingCalibrationStrip
@@ -5797,65 +5753,58 @@ struct ScumArkTouchHUDLayer: View {
         let etaSpeed = store.currentMoveSpeedMps > 1.2 ? store.currentMoveSpeedMps : (store.isDrivingMode ? 16.0 : 5.8)
         let etaText = ScumLootIntelligenceDB.formattedETA(distanceKm: route.distanceKm, speedMps: etaSpeed)
         let turn = store.turnGuidance(toward: route.bearingDegrees)
-        let guidanceText: String
-        if arrived {
-            guidanceText = "ĐÃ TỚI (\(distText))"
-        } else if store.headingCalibrated {
-            guidanceText = "\(turn.onTrack ? "THẲNG TIẾN" : turn.text) • \(distText) (\(etaText))"
-        } else {
-            guidanceText = "\(route.arrowSymbol) \(route.bearingDegrees)° • \(distText)"
-        }
-        let guidanceColor: Color = arrived ? .green : (store.headingCalibrated ? (turn.onTrack ? .green : .yellow) : .yellow)
-        let strokeColor: Color = (arrived || (store.headingCalibrated && turn.onTrack)) ? .green : Color.cyan.opacity(0.80)
+        let statusColor: Color = arrived ? .green : (store.headingCalibrated ? (turn.onTrack ? .green : .yellow) : .yellow)
         let arrowRotation = store.headingCalibrated ? Double(turn.deltaDeg) : Double(route.bearingDegrees)
+        let distanceSummary = arrived
+            ? "ĐÃ TỚI (\(distText))"
+            : "\(distText) • \(etaText)"
         let syncTitle = store.headingCalibrated
             ? "\(Int(store.estimatedHeadingDeg.rounded()))°"
-            : "Chỉnh hướng"
+            : "Hướng"
 
         return HStack(spacing: 5) {
             Button {
                 store.openLootRadar(tab: 0)
             } label: {
-                HStack(spacing: 4.5) {
+                HStack(spacing: 4) {
                     Image(systemName: arrived ? "checkmark.circle.fill" : "arrow.up.circle.fill")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(guidanceColor)
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(statusColor)
                         .rotationEffect(.degrees(arrived ? 0 : arrowRotation))
                         .animation(.linear(duration: 0.08), value: arrowRotation)
-                    Text("[\(route.poi.sector)] \(route.poi.name)")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .frame(maxWidth: compactWaypointWidth(for: screenWidth), alignment: .leading)
-                    Text(guidanceText)
-                        .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
-                        .foregroundStyle(guidanceColor)
+                    Text("[\(route.poi.sector)]")
+                        .font(.system(size: 9, weight: .heavy).monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.92))
+                    Text(distanceSummary)
+                        .font(.system(size: 9, weight: .heavy).monospacedDigit())
+                        .foregroundStyle(statusColor)
                         .lineLimit(1)
                 }
             }
             .buttonStyle(.plain)
 
-            Button {
-                store.settings.showLootMiniRadar.toggle()
-                store.saveSettings()
-            } label: {
-                Text("Radar")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(store.settings.showLootMiniRadar ? .black : .white.opacity(0.85))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2.5)
-                    .background(store.settings.showLootMiniRadar ? Color.green : Color.white.opacity(0.14), in: Capsule())
+            if arrived {
+                Button {
+                    store.pinNextNearestLootStop()
+                } label: {
+                    Text("Tiếp")
+                        .font(.system(size: 8, weight: .heavy))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.green, in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             Button {
                 store.showHeadingSyncBar.toggle()
             } label: {
                 Text(syncTitle)
-                    .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+                    .font(.system(size: 8, weight: .bold).monospacedDigit())
                     .foregroundStyle(.black)
-                    .padding(.horizontal, 6.5)
-                    .padding(.vertical, 2.5)
+                    .padding(.horizontal, 5.5)
+                    .padding(.vertical, 1.5)
                     .background(store.headingCalibrated ? Color.cyan : Color.yellow, in: Capsule())
             }
             .buttonStyle(.plain)
@@ -5864,15 +5813,15 @@ struct ScumArkTouchHUDLayer: View {
                 store.clearPinnedLootRoute()
             } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.75))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.70))
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3.5)
-        .background(Color.black.opacity(0.76), in: Capsule())
-        .overlay(Capsule().stroke(strokeColor, lineWidth: 1.0))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(Color.black.opacity(0.54), in: Capsule())
+        .overlay(Capsule().stroke((arrived || (store.headingCalibrated && turn.onTrack)) ? Color.green.opacity(0.75) : Color.white.opacity(0.22), lineWidth: 0.8))
     }
 
     private var headingCalibrationStrip: some View {
@@ -6704,27 +6653,27 @@ private struct ScumLiveCompassTapeView: View {
                     if x >= 10 && x <= size.width - 10 {
                         let norm = ((d % 360) + 360) % 360
                         let isCardinal = (norm % 45 == 0)
-                        let tickH: CGFloat = isCardinal ? 5.5 : 3.5
+                        let tickH: CGFloat = isCardinal ? 3.5 : 2.2
                         var tick = Path()
                         tick.move(to: CGPoint(x: x, y: 0))
                         tick.addLine(to: CGPoint(x: x, y: tickH))
                         context.stroke(
                             tick,
                             with: .color(isCardinal ? .white.opacity(0.75) : .white.opacity(0.32)),
-                            lineWidth: isCardinal ? 1.1 : 0.75
+                            lineWidth: isCardinal ? 1.0 : 0.7
                         )
 
                         if let card = cardinalLabel(for: norm) {
                             let isNorth = (norm == 0)
                             let text = Text(card)
-                                .font(.system(size: isNorth ? 9.5 : 8.5, weight: .heavy))
+                                .font(.system(size: isNorth ? 8.5 : 7.5, weight: .heavy))
                                 .foregroundColor(isNorth ? .cyan : .white.opacity(0.92))
-                            context.draw(text, at: CGPoint(x: x, y: 13.5))
+                            context.draw(text, at: CGPoint(x: x, y: 10.5))
                         } else if norm % 30 == 0 {
                             let text = Text(String(format: "%03d", norm))
-                                .font(.system(size: 7.5, weight: .semibold).monospacedDigit())
+                                .font(.system(size: 7, weight: .semibold).monospacedDigit())
                                 .foregroundColor(.white.opacity(0.55))
-                            context.draw(text, at: CGPoint(x: x, y: 13.5))
+                            context.draw(text, at: CGPoint(x: x, y: 10.5))
                         }
                     }
                     d += 15
@@ -6738,181 +6687,31 @@ private struct ScumLiveCompassTapeView: View {
                 if abs(delta) <= halfFov - 5 {
                     var diamond = Path()
                     diamond.move(to: CGPoint(x: markerX, y: 1.5))
-                    diamond.addLine(to: CGPoint(x: markerX + 4.5, y: 6.0))
-                    diamond.addLine(to: CGPoint(x: markerX, y: 10.5))
-                    diamond.addLine(to: CGPoint(x: markerX - 4.5, y: 6.0))
+                    diamond.addLine(to: CGPoint(x: markerX + 3.8, y: 5.0))
+                    diamond.addLine(to: CGPoint(x: markerX, y: 8.5))
+                    diamond.addLine(to: CGPoint(x: markerX - 3.8, y: 5.0))
                     diamond.closeSubpath()
                     context.fill(diamond, with: .color(markerColor))
                 } else {
                     let isRight = delta > 0
-                    let edgeX: CGFloat = isRight ? (size.width - 10) : 10
+                    let edgeX: CGFloat = isRight ? (size.width - 9) : 9
                     let chevron = Text(isRight ? ">>" : "<<")
-                        .font(.system(size: 8.5, weight: .black))
+                        .font(.system(size: 7.5, weight: .black))
                         .foregroundColor(.yellow)
-                    context.draw(chevron, at: CGPoint(x: edgeX, y: 11))
+                    context.draw(chevron, at: CGPoint(x: edgeX, y: 9.0))
                 }
 
                 // Fixed top-center hairline needle
                 var needle = Path()
                 needle.move(to: CGPoint(x: midX, y: 0))
                 needle.addLine(to: CGPoint(x: midX, y: size.height))
-                context.stroke(needle, with: .color(onTrack ? .green : .white.opacity(0.85)), lineWidth: 1.4)
+                context.stroke(needle, with: .color(onTrack ? .green : .white.opacity(0.85)), lineWidth: 1.3)
             }
-            .frame(width: width, height: 21)
+            .frame(width: width, height: 17)
         }
-        .background(Color.black.opacity(0.68), in: Capsule())
-        .overlay(Capsule().stroke(onTrack ? Color.green.opacity(0.90) : Color.white.opacity(0.24), lineWidth: 0.9))
+        .background(Color.black.opacity(0.46), in: Capsule())
+        .overlay(Capsule().stroke(onTrack ? Color.green.opacity(0.85) : Color.white.opacity(0.20), lineWidth: 0.8))
         .allowsHitTesting(false)
-    }
-}
-
-private struct ScumLiveMiniRadarView: View {
-    @ObservedObject var store: ScumArkHudStore
-    let targetRoute: ScumLootRouteResult
-
-    private let diameter: CGFloat = 78
-    private let radarRangeGrid: Double = 1.15 // ~3.5 km radius
-
-    private func poiDotColor(_ poi: ScumMapPOI) -> Color {
-        if poi.id == targetRoute.poi.id { return .green }
-        if poi.categories.contains(.traderSafeZone) { return .yellow }
-        if poi.categories.contains(.militaryEndgame) { return .red }
-        if poi.categories.contains(.policeEarlyGuns) { return .orange }
-        if poi.categories.contains(.medicalMeds) { return .pink }
-        return .cyan
-    }
-
-    var body: some View {
-        let headingRad = store.estimatedHeadingDeg * .pi / 180.0
-        let playerX = store.playerGridX
-        let playerY = store.playerGridY
-        let preferredNeed = store.settings.preferredLootNeed
-        let sectorLabel = store.settings.currentMapSector
-        let distText = ScumLootIntelligenceDB.formattedDistance(targetRoute.distanceKm)
-
-        Button {
-            store.openLootRadar(tab: 0)
-        } label: {
-            VStack(spacing: 3) {
-                ZStack {
-                    Canvas { context, size in
-                        let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                        let radius = min(size.width, size.height) / 2 - 2
-
-                        // Subtle range rings & crosshairs
-                        for factor in [0.42, 0.78] as [CGFloat] {
-                            let r = radius * factor
-                            let ringRect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
-                            context.stroke(Path(ellipseIn: ringRect), with: .color(.white.opacity(0.12)), lineWidth: 0.7)
-                        }
-                        var cross = Path()
-                        cross.move(to: CGPoint(x: center.x - radius, y: center.y))
-                        cross.addLine(to: CGPoint(x: center.x + radius, y: center.y))
-                        cross.move(to: CGPoint(x: center.x, y: center.y - radius))
-                        cross.addLine(to: CGPoint(x: center.x, y: center.y + radius))
-                        context.stroke(cross, with: .color(.white.opacity(0.08)), lineWidth: 0.6)
-
-                        // Player forward FOV cone (always pointing UP in heading-up radar!)
-                        var fov = Path()
-                        fov.move(to: center)
-                        fov.addArc(
-                            center: center,
-                            radius: radius * 0.62,
-                            startAngle: .degrees(-120),
-                            endAngle: .degrees(-60),
-                            clockwise: false
-                        )
-                        fov.closeSubpath()
-                        context.fill(fov, with: .color(.cyan.opacity(0.18)))
-
-                        func projectToRadar(gx: Double, gy: Double) -> CGPoint {
-                            let dx = gx - playerX
-                            let dy = gy - playerY
-                            // Rotate by -heading so player's current facing is straight UP!
-                            let cosH = cos(-headingRad)
-                            let sinH = sin(-headingRad)
-                            let rx = dx * cosH - dy * sinH
-                            let ry = dx * sinH + dy * cosH
-                            let scale = Double(radius - 5) / radarRangeGrid
-                            var px = rx * scale
-                            var py = ry * scale
-                            let len = hypot(px, py)
-                            let maxR = Double(radius - 4)
-                            if len > maxR && len > 0.001 {
-                                px = px / len * maxR
-                                py = py / len * maxR
-                            }
-                            return CGPoint(x: center.x + CGFloat(px), y: center.y + CGFloat(py))
-                        }
-
-                        // Nearby POIs plotted around player
-                        for poi in ScumLootIntelligenceDB.pois {
-                            guard poi.id != targetRoute.poi.id else { continue }
-                            let distGrid = hypot(poi.gridX - playerX, poi.gridY - playerY)
-                            guard distGrid <= radarRangeGrid * 1.05 else { continue }
-                            let pt = projectToRadar(gx: poi.gridX, gy: poi.gridY)
-                            let r: CGFloat = poi.categories.contains(preferredNeed) ? 2.4 : 1.7
-                            context.fill(
-                                Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)),
-                                with: .color(poiDotColor(poi).opacity(0.85))
-                            )
-                        }
-
-                        // Direct vector & glowing target dot to pinned POI
-                        let targetPt = projectToRadar(gx: targetRoute.poi.gridX, gy: targetRoute.poi.gridY)
-                        var routeLine = Path()
-                        routeLine.move(to: center)
-                        routeLine.addLine(to: targetPt)
-                        context.stroke(
-                            routeLine,
-                            with: .color(.green.opacity(0.85)),
-                            style: StrokeStyle(lineWidth: 1.4, lineCap: .round, dash: [3, 2.5])
-                        )
-                        context.fill(
-                            Path(ellipseIn: CGRect(x: targetPt.x - 3.6, y: targetPt.y - 3.6, width: 7.2, height: 7.2)),
-                            with: .color(.green)
-                        )
-                        context.stroke(
-                            Path(ellipseIn: CGRect(x: targetPt.x - 3.6, y: targetPt.y - 3.6, width: 7.2, height: 7.2)),
-                            with: .color(.white.opacity(0.9)),
-                            lineWidth: 0.8
-                        )
-
-                        // Orbiting North ('B') badge on bezel
-                        let northAngle = -headingRad - .pi / 2
-                        let northPt = CGPoint(
-                            x: center.x + CGFloat(cos(northAngle)) * (radius - 6),
-                            y: center.y + CGFloat(sin(northAngle)) * (radius - 6)
-                        )
-                        context.draw(
-                            Text("B").font(.system(size: 7.5, weight: .black)).foregroundColor(.cyan),
-                            at: northPt
-                        )
-
-                        // Center player directional arrow
-                        var arrow = Path()
-                        arrow.move(to: CGPoint(x: center.x, y: center.y - 5.2))
-                        arrow.addLine(to: CGPoint(x: center.x + 3.8, y: center.y + 4.0))
-                        arrow.addLine(to: CGPoint(x: center.x, y: center.y + 1.8))
-                        arrow.addLine(to: CGPoint(x: center.x - 3.8, y: center.y + 4.0))
-                        arrow.closeSubpath()
-                        context.fill(arrow, with: .color(.white))
-                    }
-                    .frame(width: diameter, height: diameter)
-                    .background(Color(red: 0.05, green: 0.07, blue: 0.09).opacity(0.80), in: Circle())
-                    .overlay(Circle().stroke(Color.green.opacity(0.65), lineWidth: 1.1))
-                }
-
-                Text("\(sectorLabel) • \(distText)")
-                    .font(.system(size: 8, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.92))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.black.opacity(0.72), in: Capsule())
-                    .overlay(Capsule().stroke(Color.cyan.opacity(0.45), lineWidth: 0.7))
-            }
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -6937,7 +6736,7 @@ private struct ScumGameMapCalibrationOverlay: View {
             let activeDragCurrent = dragCurrent
 
             ZStack {
-                Color.black.opacity(0.24)
+                Color.black.opacity(0.08)
                     .ignoresSafeArea()
 
                 // Translucent 5x5 SCUM grid aligned directly over SCUM's full-island Map (M)
@@ -8186,7 +7985,6 @@ private struct ScumHudSettingsOverlay: View {
             settingsCard {
                 Toggle("Giao diện Chạm Tay Tối Giản ARK (6 nút phải + Túi/Map)", isOn: $store.settings.cleanMinimalHud)
                 Toggle("Thanh La bàn trượt PUBG khi ghim điểm Loot", isOn: $store.settings.showLootCompassBar)
-                Toggle("Mini-Radar góc trên-trái khi ghim điểm Loot", isOn: $store.settings.showLootMiniRadar)
                 Toggle("Full màn hình chừa Tai Thỏ (Chuẩn iPhone 12 Pro)", isOn: $store.settings.notchSafeFullScreen)
                 if let onToggleStretchToFill {
                     Toggle("Phóng đầy khung hình video (bỏ viền đen trên/dưới)", isOn: Binding(
