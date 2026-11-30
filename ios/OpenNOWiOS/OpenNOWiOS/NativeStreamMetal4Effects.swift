@@ -6,7 +6,7 @@ import Metal
 import MetalFX
 #endif
 
-#if !targetEnvironment(simulator)
+#if !targetEnvironment(simulator) && compiler(>=6.2)
 /// Metal 4 presentation and spatial upscaling for decoded video images.
 /// Native SDR/PQ/HLG planes and linear RGB processing surfaces convert directly.
 /// Core Image producers for other inputs signal a GPU event without CPU waits.

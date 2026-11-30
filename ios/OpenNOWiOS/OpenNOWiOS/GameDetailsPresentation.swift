@@ -116,11 +116,15 @@ extension View {
 
     @ViewBuilder
     func gameDetailsActionStyle(prominent: Bool = false) -> some View {
+        #if compiler(>=6.2)
         if #available(iOS 26, *) {
             if prominent { buttonStyle(.glassProminent) } else { buttonStyle(.glass) }
         } else {
             if prominent { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered) }
         }
+        #else
+        if prominent { buttonStyle(.borderedProminent) } else { buttonStyle(.bordered) }
+        #endif
     }
 }
 

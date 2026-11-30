@@ -6959,7 +6959,7 @@ private final class NativeStreamFilteredMetalView: UIView, MTKViewDelegate {
         } == true
         rendererBackend = direct ? "Metal · direct 10-bit HDR" : "Metal / Core Image"
         if !direct {
-            #if !targetEnvironment(simulator)
+            #if !targetEnvironment(simulator) && compiler(>=6.2)
             let completeMetal4: @Sendable (Double, NSError?) -> Void = { [weak self, pixelBuffer] _, error in
                 _ = pixelBuffer
                 if let error { NSLog("[OpenNOW] Metal 4 effects failed code=%ld", error.code) }
@@ -7074,7 +7074,7 @@ private final class NativeStreamFilteredMetalView: UIView, MTKViewDelegate {
                     source: frameSize == .zero ? sourceExtent.size : frameSize,
                     target: targetBounds.size
                 )
-            #if !targetEnvironment(simulator)
+            #if !targetEnvironment(simulator) && compiler(>=6.2)
             if #available(iOS 26.0, *), metal4Enabled && !metal4Disabled,
                let effects = metal4EffectsStorage as? NativeStreamMetal4EffectsRenderer,
                let presentationFrame {

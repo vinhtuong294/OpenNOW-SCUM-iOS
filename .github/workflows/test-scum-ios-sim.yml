@@ -9,7 +9,7 @@ concurrency:
 
 jobs:
   simulator-test:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 20
     steps:
       - name: Checkout source
@@ -22,6 +22,9 @@ jobs:
           echo "Selecting: $NEWEST_XCODE"
           sudo xcode-select -s "$NEWEST_XCODE/Contents/Developer"
           xcodebuild -version
+          if ! xcodebuild -version | grep -q "Xcode 26"; then
+            sed -i '' '/AppIcon\.icon/d' ios/OpenNOWiOS/OpenNOWiOS.xcodeproj/project.pbxproj
+          fi
           UDID=$(xcrun simctl list devices available iPhone -j | python3 -c "
           import sys, json
           data = json.load(sys.stdin)['devices']

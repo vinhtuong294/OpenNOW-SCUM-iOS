@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   build-ios-ipa:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - name: Checkout source
@@ -25,6 +25,9 @@ jobs:
           sudo xcode-select -s "$NEWEST_XCODE/Contents/Developer"
           xcodebuild -version
           xcodebuild -showsdks
+          if ! xcodebuild -version | grep -q "Xcode 26"; then
+            sed -i '' '/AppIcon\.icon/d' ios/OpenNOWiOS/OpenNOWiOS.xcodeproj/project.pbxproj
+          fi
 
       - name: Prepare vendored native libraries (OpenSSL + usrsctp)
         run: |

@@ -4230,6 +4230,7 @@ private struct OpenNOWBottomSheetSurfaceModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         let shape = OpenNOWBottomSheetShape(cornerRadius: cornerRadius)
+        #if compiler(>=6.2)
         if #available(iOS 26, *) {
             content
                 .background(.regularMaterial, in: shape)
@@ -4240,6 +4241,11 @@ private struct OpenNOWBottomSheetSurfaceModifier: ViewModifier {
                 .background(.regularMaterial, in: shape)
                 .clipShape(shape)
         }
+        #else
+        content
+            .background(.regularMaterial, in: shape)
+            .clipShape(shape)
+        #endif
     }
 }
 

@@ -145,6 +145,7 @@ struct GlassCardModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
         if #available(iOS 26, *) {
             content
                 .glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
@@ -157,6 +158,15 @@ struct GlassCardModifier: ViewModifier {
                 )
                 .shadow(color: .black.opacity(0.10), radius: 8, y: 4)
         }
+        #else
+        content
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.10), radius: 8, y: 4)
+        #endif
     }
 }
 
@@ -165,6 +175,7 @@ private struct AdaptiveGlassButtonModifier: ViewModifier {
 
     @ViewBuilder
     func body(content: Content) -> some View {
+        #if compiler(>=6.2)
         if #available(iOS 26, *) {
             if prominent {
                 content.buttonStyle(.glassProminent)
@@ -176,6 +187,13 @@ private struct AdaptiveGlassButtonModifier: ViewModifier {
         } else {
             content.buttonStyle(.bordered)
         }
+        #else
+        if prominent {
+            content.buttonStyle(.borderedProminent)
+        } else {
+            content.buttonStyle(.bordered)
+        }
+        #endif
     }
 }
 

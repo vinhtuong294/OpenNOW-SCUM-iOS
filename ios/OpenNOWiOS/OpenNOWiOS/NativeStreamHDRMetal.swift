@@ -174,7 +174,7 @@ final class NativeStreamMetalFrameTimeline {
     func accept(_ ticket: Ticket) { precondition(ticket.previous == last); last = ticket.value }
 }
 
-#if !targetEnvironment(simulator)
+#if !targetEnvironment(simulator) && compiler(>=6.2)
 /// Decoder pools reuse IOSurfaces through independently cached texture views.
 /// Buffer retention protects their lifetime; alias visibility protects their contents.
 @available(iOS 26.0, macOS 26.0, *)
