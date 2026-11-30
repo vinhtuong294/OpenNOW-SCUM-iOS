@@ -854,7 +854,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
         store.dispatcher.sendRawMouseDelta(dx: 95, dy: 0)
         store.setLockpickHold(false)
         for p in sink.packets { server.consume(p.data) }
-        XCTAssertTrue(server.lockOpened, "Holding 🔓 Giữ F while turning screwdriver must unlock SCUM lock")
+        XCTAssertTrue(server.lockOpened, "Holding Giữ F while turning screwdriver must unlock SCUM lock")
 
         // MISSION 6: Drive getaway vehicle & exit cleanly into FPS mode with ZERO stuck keys!
         sink.reset()
@@ -1259,7 +1259,7 @@ final class ScumArkTouchHUDTests: XCTestCase {
             s.autoLockpickRunning = true
             s.autoLockpickAngleDeg = 14
             s.autoLockpickRotationPct = 86
-            s.autoLockpickStatus = "🔥 Pha 3: Đẩy bung chốt Vàng tại 14°!"
+            s.autoLockpickStatus = "Pha 3: Đẩy bung chốt Vàng tại 14°!"
             s.toastText = nil
         }
         try await renderScenario(filename: "11-loot-radar-map.png", size: iPhone12Pro, safeInsets: leftNotch) { s in

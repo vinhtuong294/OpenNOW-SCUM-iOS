@@ -1135,8 +1135,8 @@ enum ScumAutoLockpickMode: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .aiGoldSolver: return "🤖 AI Tự Cậy (Vàng)"
-        case .semiAutoFeatherSniper: return "⚡ Nhấp F + Tâm 0.2x"
+        case .aiGoldSolver: return "AI Tự Cậy (Vàng)"
+        case .semiAutoFeatherSniper: return "Nhấp F + Tâm 0.2x"
         }
     }
 }
@@ -1157,14 +1157,14 @@ enum ScumLootNeedCategory: String, Codable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .policeEarlyGuns:  return "🚓 Súng & Đạn Dễ"
-        case .militaryEndgame:  return "🔫 Súng Mạnh/NVG"
-        case .medicalMeds:      return "💊 Thuốc & Băng"
-        case .lockpickTools:    return "🔓 Tua-vít Cậy Khóa"
-        case .vehiclePartsFuel: return "🚗 Ắc-quy & Xăng"
-        case .traderSafeZone:   return "💰 Chợ An Toàn"
-        case .sniperHunting:    return "🎯 Súng Ngắm/Săn"
-        case .highTierSpecial:  return "☢️ Khu Đồ Hiếm"
+        case .policeEarlyGuns:  return "Súng & Đạn Dễ"
+        case .militaryEndgame:  return "Súng Mạnh/NVG"
+        case .medicalMeds:      return "Thuốc & Băng"
+        case .lockpickTools:    return "Tua-vít Cậy Khóa"
+        case .vehiclePartsFuel: return "Ắc-quy & Xăng"
+        case .traderSafeZone:   return "Chợ An Toàn"
+        case .sniperHunting:    return "Súng Ngắm/Săn"
+        case .highTierSpecial:  return "Khu Đồ Hiếm"
         }
     }
 }
@@ -1233,14 +1233,14 @@ enum ScumLootIntelligenceDB {
     static func compassDirection(for deg: Int) -> (arrow: String, name: String) {
         let normalized = ((deg % 360) + 360) % 360
         switch normalized {
-        case 338...359, 0..<23:  return ("⬆️", "Bắc")
-        case 23..<68:            return ("↗️", "Đông-Bắc")
-        case 68..<113:           return ("➡️", "Đông")
-        case 113..<158:          return ("↘️", "Đông-Nam")
-        case 158..<203:          return ("⬇️", "Nam")
-        case 203..<248:          return ("↙️", "Tây-Nam")
-        case 248..<293:          return ("⬅️", "Tây")
-        default:                 return ("↖️", "Tây-Bắc")
+        case 338...359, 0..<23:  return ("B", "Bắc")
+        case 23..<68:            return ("ĐB", "Đông-Bắc")
+        case 68..<113:           return ("Đ", "Đông")
+        case 113..<158:          return ("ĐN", "Đông-Nam")
+        case 158..<203:          return ("N", "Nam")
+        case 203..<248:          return ("TN", "Tây-Nam")
+        case 248..<293:          return ("T", "Tây")
+        default:                 return ("TB", "Tây-Bắc")
         }
     }
 
@@ -1272,17 +1272,17 @@ enum ScumLootIntelligenceDB {
     static let buildingGuides: [ScumBuildingLootGuide] = [
         ScumBuildingLootGuide(
             id: "police",
-            icon: "🚓",
+            icon: "",
             name: "Đồn Cảnh Sát (Police Station)",
             exteriorCue: "Tòa nhà 2 tầng sơn trắng-xanh, biển POLICE / cờ trước sảnh giữa thị trấn",
             stars: 5,
             verdictTag: "VÀO NGAY • ĐỒ NGON DỄ LẤY",
             lootItems: "Súng lục M9 / Block21, Shotgun SDASS, MP5, Áo giáp Cảnh sát, Bao súng, Đạn 9mm & 12G, Thẻ Keycard",
-            dangerNote: "Không có Robot Mech! Có nhiều tủ sắt khóa → Bấm nút 🔓 Cậy để AI mở tự động."
+            dangerNote: "Không có Robot Mech! Có nhiều tủ sắt khóa → Bấm nút Cậy để AI mở tự động."
         ),
         ScumBuildingLootGuide(
             id: "pharmacy",
-            icon: "💊",
+            icon: "",
             name: "Hiệu Thuốc & Bệnh Viện (Ljekarna / Hospital)",
             exteriorCue: "Biển chữ thập xanh lá 'LJEKARNA' ở tầng trệt phố lớn hoặc tòa trắng nhiều cửa kính",
             stars: 5,
@@ -1292,7 +1292,7 @@ enum ScumLootIntelligenceDB {
         ),
         ScumBuildingLootGuide(
             id: "garage",
-            icon: "🔧",
+            icon: "",
             name: "Gara / Trạm Xăng INA / Xưởng Cơ Khí",
             exteriorCue: "Nhà kho cửa cuốn sắt xám, mái tôn, cây xăng đỏ-trắng hoặc bãi xe cũ",
             stars: 5,
@@ -1302,17 +1302,17 @@ enum ScumLootIntelligenceDB {
         ),
         ScumBuildingLootGuide(
             id: "bunker",
-            icon: "🪖",
+            icon: "",
             name: "Hầm Bunker Quân Sự / Doanh Trại Lều Xanh",
             exteriorCue: "Cổng bê tông ngầm trong rừng/núi, hàng rào kẽm gai, tháp canh quân đội",
             stars: 5,
             verdictTag: "ĐỒ MẠNH NHẤT GAME",
             lootItems: "AK-47, M16, MK18, SVD, Kính nhìn đêm NVG, Balo Quân đội lớn, Giáp nặng, Lựu đạn, Đạn 5.56 / 7.62",
-            dangerNote: "⚠️ Có Robot Mech tuần tra bên ngoài & Puppet cảm tử nổ (Beeper) dưới hầm!"
+            dangerNote: "Có Robot Mech tuần tra bên ngoài & Puppet cảm tử nổ (Beeper) dưới hầm!"
         ),
         ScumBuildingLootGuide(
             id: "hunting",
-            icon: "🎯",
+            icon: "",
             name: "Chòi Săn Gỗ / Tiệm Súng (Hunting Stand / Gun Shop)",
             exteriorCue: "Chòi gỗ cao 4 chân ven bìa rừng hoặc tiệm biển Súng ở thành phố lớn",
             stars: 4,
@@ -1322,7 +1322,7 @@ enum ScumLootIntelligenceDB {
         ),
         ScumBuildingLootGuide(
             id: "supermarket",
-            icon: "🛒",
+            icon: "",
             name: "Siêu Thị / Tạp Hóa (Market / Tisak)",
             exteriorCue: "Cửa kính rộng chữ MARKET / TRGOVINA hoặc sạp báo đỏ ở ngã tư làng",
             stars: 3,
@@ -1332,7 +1332,7 @@ enum ScumLootIntelligenceDB {
         ),
         ScumBuildingLootGuide(
             id: "construction",
-            icon: "🧱",
+            icon: "",
             name: "Công Trường Xây Dựng / Xưởng Gỗ",
             exteriorCue: "Nhà gạch xây dở giàn giáo, đống gỗ xẻ, xe trộn bê tông",
             stars: 2,
@@ -1342,21 +1342,21 @@ enum ScumLootIntelligenceDB {
         ),
         ScumBuildingLootGuide(
             id: "village_house",
-            icon: "🏚️",
+            icon: "",
             name: "Nhà Dân Mái Ngói Đỏ / Nhà Gỗ Thường (80% làng)",
             exteriorCue: "Nhà ở 1–2 tầng mái ngói cam/đỏ bình thường có vườn nhỏ",
             stars: 1,
-            verdictTag: "❌ BỎ QUA — TỐN THỜI GIAN!",
+            verdictTag: "BỎ QUA — TỐN THỜI GIAN!",
             lootItems: "Chỉ có quần áo rách (xé giẻ), kim chỉ, 1–2 ghim lẻ, đồ ăn thiu trong bếp, rất hiếm súng lục rỉ",
             dangerNote: "Lục 5–6 phòng ngủ mất 4 phút mà 95% tay trắng! Chỉ vào căn đầu tiên lúc mới hồi sinh để lấy dao/áo."
         ),
         ScumBuildingLootGuide(
             id: "church",
-            icon: "⛪",
+            icon: "",
             name: "Nhà Thờ & Nghĩa Trang Làng",
             exteriorCue: "Tháp chuông đá cao giữa đồi hoặc nghĩa trang quanh làng",
             stars: 1,
-            verdictTag: "❌ BỎ QUA (TRỪ ĐỈNH THÁP CHUÔNG)",
+            verdictTag: "BỎ QUA (TRỪ ĐỈNH THÁP CHUÔNG)",
             lootItems: "Tầng trệt trống rỗng 99%; trên đỉnh tháp chuông đôi khi spawn 1 khẩu súng săn cũ",
             dangerNote: "Rất đông Puppet tụ tập quanh sân nhà thờ."
         )
@@ -1367,147 +1367,147 @@ enum ScumLootIntelligenceDB {
         ScumMapPOI(id: "trader_b4", name: "Chợ An Toàn Outpost B4 (Đảo Preko)", sector: "B4", gridX: 0.45, gridY: 2.35,
                    categories: [.traderSafeZone, .vehiclePartsFuel, .medicalMeds],
                    lootSummary: "Mua bán Súng, Đạn, Xe hơi, Thuốc, Tua-vít • Có ATM & Bác sĩ",
-                   dangerHint: "✅ KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
+                   dangerHint: "KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
         ScumMapPOI(id: "trader_c2", name: "Chợ An Toàn Outpost C2 (Trung Tâm Bắc)", sector: "C2", gridX: 2.55, gridY: 1.45,
                    categories: [.traderSafeZone, .vehiclePartsFuel, .medicalMeds],
                    lootSummary: "Mua bán Súng quân sự, Giáp, Xe máy/Ô tô, Nhu yếu phẩm",
-                   dangerHint: "✅ KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
+                   dangerHint: "KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
         ScumMapPOI(id: "trader_a0", name: "Chợ An Toàn Outpost A0 (Đông Nam)", sector: "A0", gridX: 4.45, gridY: 3.55,
                    categories: [.traderSafeZone, .vehiclePartsFuel, .medicalMeds],
                    lootSummary: "Mua bán Vũ khí, Xe, Thuyền ca-nô, Xăng & Thuốc y tế",
-                   dangerHint: "✅ KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
+                   dangerHint: "KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
         ScumMapPOI(id: "trader_z3", name: "Chợ An Toàn Outpost Z3 (Bờ Biển Nam)", sector: "Z3", gridX: 1.55, gridY: 4.30,
                    categories: [.traderSafeZone, .vehiclePartsFuel],
                    lootSummary: "Mua bán Súng, Thuyền, Đồ câu/lặn, Phụ tùng xe",
-                   dangerHint: "✅ KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
+                   dangerHint: "KHU AN TOÀN 100% (Không Puppet, Không PvP)"),
 
         // Police Stations (Best low-risk Gun & Ammo spots across all regions!)
         ScumMapPOI(id: "police_samobor_d4", name: "Đồn Cảnh Sát & Tiệm Súng TP. Samobor", sector: "D4", gridX: 0.58, gridY: 0.62,
                    categories: [.policeEarlyGuns, .sniperHunting],
                    lootSummary: "Nhiều tủ súng: MP5, Shotgun, M9, Block21, Giáp CS, Ống ngắm",
-                   dangerHint: "⚡ Không Mech • Đông Puppet đô thị (Dùng 🔓 Cậy mở tủ súng)"),
+                   dangerHint: "Không Mech • Đông Puppet đô thị (Dùng Cậy mở tủ súng)"),
         ScumMapPOI(id: "police_preko_b4", name: "Đồn Cảnh Sát Thị Trấn Preko", sector: "B4", gridX: 0.35, gridY: 2.52,
                    categories: [.policeEarlyGuns],
                    lootSummary: "M9, Shotgun SDASS, MP5, Áo giáp Cảnh sát, Đạn 9mm/12G",
-                   dangerHint: "✅ Không Mech • Ngay sát Chợ Outpost B4 rất tiện bán đồ!"),
+                   dangerHint: "Không Mech • Ngay sát Chợ Outpost B4 rất tiện bán đồ!"),
         ScumMapPOI(id: "police_sinj_b2", name: "Đồn Cảnh Sát Thị Trấn Nam Sân Bay", sector: "B2", gridX: 2.25, gridY: 2.72,
                    categories: [.policeEarlyGuns],
                    lootSummary: "Súng lục, Shotgun, MP5, Giáp chống đạn CS, Balo",
-                   dangerHint: "✅ Không Mech • Dễ vào cho người mới"),
+                   dangerHint: "Không Mech • Dễ vào cho người mới"),
         ScumMapPOI(id: "police_c3", name: "Đồn Cảnh Sát Thị Trấn Novigrad (C3)", sector: "C3", gridX: 1.45, gridY: 1.55,
                    categories: [.policeEarlyGuns],
                    lootSummary: "Tủ khóa Sắt/Bạc chứa MP5, Súng ngắn, Đạn 9mm, Giáp CS",
-                   dangerHint: "✅ Không Mech • Đem theo Tua-vít + bấm 🔓 Cậy"),
+                   dangerHint: "Không Mech • Đem theo Tua-vít + bấm Cậy"),
         ScumMapPOI(id: "police_d2", name: "Đồn Cảnh Sát Thị Trấn Vùng Tuyết (D2)", sector: "D2", gridX: 2.40, gridY: 0.68,
                    categories: [.policeEarlyGuns],
                    lootSummary: "Súng ngắn, Shotgun, Áo khoác ấm chống lạnh, Đạn",
-                   dangerHint: "❄️ Trời lạnh — nhớ mặc áo ấm"),
+                   dangerHint: "Trời lạnh — nhớ mặc áo ấm"),
         ScumMapPOI(id: "police_a1", name: "Đồn Cảnh Sát Thị Trấn Blato (A1)", sector: "A1", gridX: 3.45, gridY: 3.38,
                    categories: [.policeEarlyGuns],
                    lootSummary: "Shotgun, M9, MP5, Đạn 9mm/12G, Bao súng",
-                   dangerHint: "✅ Không Mech • Khu vực yên tĩnh ít người"),
+                   dangerHint: "Không Mech • Khu vực yên tĩnh ít người"),
         ScumMapPOI(id: "police_z4", name: "Đồn Cảnh Sát Thị Trấn Tisno (Z4)", sector: "Z4", gridX: 0.62, gridY: 4.32,
                    categories: [.policeEarlyGuns],
                    lootSummary: "Súng lục, Shotgun, Giáp CS, Đạn 9mm/12G",
-                   dangerHint: "✅ Không Mech • Bờ biển ấm áp, dễ loot"),
+                   dangerHint: "Không Mech • Bờ biển ấm áp, dễ loot"),
         ScumMapPOI(id: "police_c0", name: "Đồn CS Thành Phố Bỏ Hoang (C0)", sector: "C0", gridX: 4.38, gridY: 1.68,
                    categories: [.policeEarlyGuns, .highTierSpecial],
                    lootSummary: "Rất nhiều tủ súng CS, Đạn, Giáp, Thẻ Keycard",
-                   dangerHint: "☢️ Rìa vùng phóng xạ nhẹ — kiểm tra chỉ số bức xạ"),
+                   dangerHint: "Rìa vùng phóng xạ nhẹ — kiểm tra chỉ số bức xạ"),
 
         // Medical / Hospitals / Pharmacies
         ScumMapPOI(id: "hospital_b0", name: "Bệnh Viện Trung Ương Khu Đông (Hospital)", sector: "B0", gridX: 4.35, gridY: 2.40,
                    categories: [.medicalMeds],
                    lootSummary: "Kho thuốc lớn nhất Đông đảo: Kháng sinh, Giảm đau, Băng cầm máu",
-                   dangerHint: "✅ Không Mech • Ngay cạnh Bãi Phế Liệu B0"),
+                   dangerHint: "Không Mech • Ngay cạnh Bãi Phế Liệu B0"),
         ScumMapPOI(id: "sanitarium_c4", name: "Viện Điều Dưỡng Klenovnik (Sanitarium)", sector: "C4", gridX: 0.45, gridY: 1.35,
                    categories: [.medicalMeds],
                    lootSummary: "Cực nhiều Kháng sinh, Băng ép tiệt trùng, Vitamin, Thuốc phẫu thuật",
-                   dangerHint: "⚡ Không Mech • Tòa nhà rộng nhiều Puppet y tá"),
+                   dangerHint: "Không Mech • Tòa nhà rộng nhiều Puppet y tá"),
         ScumMapPOI(id: "med_samobor_d4", name: "Chuỗi Hiệu Thuốc Ljekarna TP. Samobor", sector: "D4", gridX: 0.65, gridY: 0.55,
                    categories: [.medicalMeds],
                    lootSummary: "Nhiều hiệu thuốc tầng trệt: Giảm đau, Kháng sinh, Băng gạc",
-                   dangerHint: "⚡ Khu đông người chơi PvP"),
+                   dangerHint: "Khu đông người chơi PvP"),
         ScumMapPOI(id: "med_prison_c2", name: "Trạm Xá Nhà Tù & Thị Trấn C2", sector: "C2", gridX: 2.38, gridY: 1.68,
                    categories: [.medicalMeds],
                    lootSummary: "Túi sơ cứu quân y AFAK, Băng cầm máu, Thuốc giảm đau",
-                   dangerHint: "⚡ Có Puppet lính gác xung quanh"),
+                   dangerHint: "Có Puppet lính gác xung quanh"),
         ScumMapPOI(id: "med_z3", name: "Phòng Khám & Hiệu Thuốc Bờ Nam (Z3)", sector: "Z3", gridX: 1.48, gridY: 4.22,
                    categories: [.medicalMeds],
                    lootSummary: "Kháng sinh, Thuốc giảm đau, Cồn sát trùng, Băng gạc",
-                   dangerHint: "✅ Không Mech • Gần Chợ Z3"),
+                   dangerHint: "Không Mech • Gần Chợ Z3"),
 
         // Lockpick Screwdrivers & Vehicle Parts / Fuel
         ScumMapPOI(id: "scrapyard_b0", name: "Bãi Phế Liệu Khổng Lồ (Scrapyard B0)", sector: "B0", gridX: 4.58, gridY: 2.56,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Số 1 về Tua-vít cậy khóa Vàng, Ắc-quy ô tô, Lốp xe, Kích nâng, Sắt!",
-                   dangerHint: "✅ Không Mech • Ít Puppet, gom đầy balo Tua-vít cực nhanh!"),
+                   dangerHint: "Không Mech • Ít Puppet, gom đầy balo Tua-vít cực nhanh!"),
         ScumMapPOI(id: "trainyard_b1", name: "Ga Tàu Hỏa & Kho Xưởng (Trainyard B1)", sector: "B1", gridX: 3.35, gridY: 2.35,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Rất nhiều Tua-vít đỏ/vàng, Hộp đồ nghề, Ắc-quy xe, Bình xăng",
-                   dangerHint: "⚡ Không Mech (khu kho ngoài) • Kệ sắt cực giàu đồ nghề"),
+                   dangerHint: "Không Mech (khu kho ngoài) • Kệ sắt cực giàu đồ nghề"),
         ScumMapPOI(id: "quarry_b3", name: "Mỏ Đá & Xưởng Cơ Khí Trung Tâm (Quarry)", sector: "B3", gridX: 1.58, gridY: 2.48,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Tua-vít, Kìm cắt kẽm, Ắc-quy, Bộ sửa xe, Bình xăng",
-                   dangerHint: "✅ Không Mech • Nằm ngay giữa bản đồ dễ ghé"),
+                   dangerHint: "Không Mech • Nằm ngay giữa bản đồ dễ ghé"),
         ScumMapPOI(id: "sawmill_c3", name: "Xưởng Cưa & Trạm Xăng INA (C3)", sector: "C3", gridX: 1.65, gridY: 1.38,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Bơm xăng trực tiếp, Bình xăng, Tua-vít, Cưa máy, Phụ tùng xe",
-                   dangerHint: "✅ Không Mech • Có cây xăng nạp đầy bình"),
+                   dangerHint: "Không Mech • Có cây xăng nạp đầy bình"),
         ScumMapPOI(id: "garage_samobor_d4", name: "Khu Gara & Trạm Xăng Nam Samobor", sector: "D4", gridX: 0.72, gridY: 0.72,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Nhiều Gara nối tiếp: Lốp xe, Ắc-quy, Tua-vít, Xăng",
-                   dangerHint: "⚡ Không Mech • Hay có xác xe hơi spawn sẵn"),
+                   dangerHint: "Không Mech • Hay có xác xe hơi spawn sẵn"),
         ScumMapPOI(id: "port_workshop_a4", name: "Xưởng Đóng Tàu & Trạm Xăng Tây Nam", sector: "A4", gridX: 0.52, gridY: 3.45,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Tua-vít, Hộp dụng cụ, Bình xăng, Phụ tùng xe/thuyền",
-                   dangerHint: "✅ Khu dân sự phía trên Cảng — tránh đi nhầm xuống Cảng Mech"),
+                   dangerHint: "Khu dân sự phía trên Cảng — tránh đi nhầm xuống Cảng Mech"),
         ScumMapPOI(id: "garage_z2", name: "Trạm Xăng & Xưởng Cơ Khí Biển Nam (Z2)", sector: "Z2", gridX: 2.48, gridY: 4.28,
                    categories: [.lockpickTools, .vehiclePartsFuel],
                    lootSummary: "Cây xăng hoạt động, Bình xăng, Tua-vít, Ắc-quy",
-                   dangerHint: "✅ Không Mech"),
+                   dangerHint: "Không Mech"),
 
         // Military Endgame Guns, Armor, NVG & Hunting Snipers
         ScumMapPOI(id: "airfield_b2", name: "Sân Bay Quân Sự Trung Tâm (Airfield B2)", sector: "B2", gridX: 2.50, gridY: 2.40,
                    categories: [.militaryEndgame, .sniperHunting],
                    lootSummary: "AK-47, M16, MK18, Balo Quân đội to, Giáp nặng, Kính đêm NVG",
-                   dangerHint: "⚠️ CÓ ROBOT MECH TUẦN TRA — Nấp bụi cỏ chờ Mech quay lưng!"),
+                   dangerHint: "CÓ ROBOT MECH TUẦN TRA — Nấp bụi cỏ chờ Mech quay lưng!"),
         ScumMapPOI(id: "naval_a4", name: "Cảng Hải Quân & Tàu Ngầm (Naval Base A4)", sector: "A4", gridX: 0.28, gridY: 3.78,
                    categories: [.militaryEndgame, .highTierSpecial],
                    lootSummary: "Đồ Quân sự cấp cao nhất: SVD, AKM, NVG, Giáp đặc nhiệm, C4",
-                   dangerHint: "⚠️ ĐÔNG ROBOT MECH — Dùng 🔓 AI Vàng mở kho súng ngầm!"),
+                   dangerHint: "ĐÔNG ROBOT MECH — Dùng AI Vàng mở kho súng ngầm!"),
         ScumMapPOI(id: "zeljava_d4", name: "Căn Cứ Sân Bay Ngầm Núi Tuyết (D4)", sector: "D4", gridX: 0.32, gridY: 0.32,
                    categories: [.militaryEndgame],
                    lootSummary: "Kho súng đường hầm: M16, AK, Ống ngắm, Giáp nặng, NVG",
-                   dangerHint: "⚠️ Có Robot Mech & trời rất lạnh"),
+                   dangerHint: "Có Robot Mech & trời rất lạnh"),
         ScumMapPOI(id: "prison_c2", name: "Nhà Tù Kiên Cố (Prison C2)", sector: "C2", gridX: 2.35, gridY: 1.70,
                    categories: [.militaryEndgame, .policeEarlyGuns],
                    lootSummary: "Kho vũ khí lớn tầng trên: AK, Shotgun, MP5, Giáp chống đạn, Đạn đầy tủ",
-                   dangerHint: "⚡ Ít/Không Mech vào thẳng nhà chính • Rất giàu đạn!"),
+                   dangerHint: "Ít/Không Mech vào thẳng nhà chính • Rất giàu đạn!"),
         ScumMapPOI(id: "torpedo_z2", name: "Nhà Máy Ngư Lôi Biển Nam (Torpedo Z2)", sector: "Z2", gridX: 2.35, gridY: 4.48,
                    categories: [.militaryEndgame, .lockpickTools, .highTierSpecial],
                    lootSummary: "Kho súng quân đội + Cực nhiều Tua-vít cậy khóa + Giáp nặng",
-                   dangerHint: "⚠️ Có Robot Mech canh sân ngoài"),
+                   dangerHint: "Có Robot Mech canh sân ngoài"),
         ScumMapPOI(id: "bunker_d2", name: "Bunker Nghiên Cứu Quân Sự (D2)", sector: "D2", gridX: 2.52, gridY: 0.45,
                    categories: [.militaryEndgame],
                    lootSummary: "Tủ khóa Vàng/Bạc chứa Súng trường, NVG, Balo to, Thuốc quân y",
-                   dangerHint: "⚠️ Có Mech ngoài cổng & Puppet nổ Beeper"),
+                   dangerHint: "Có Mech ngoài cổng & Puppet nổ Beeper"),
         ScumMapPOI(id: "bunker_a1", name: "Hầm Bunker Bỏ Hoang (Abandoned A1)", sector: "A1", gridX: 3.52, gridY: 3.55,
                    categories: [.militaryEndgame, .highTierSpecial],
                    lootSummary: "Kho súng đặc nhiệm khóa Vàng, Linh kiện Int, Súng hiếm",
-                   dangerHint: "☠️ Có quái vật Razor & Brenner đánh lén trong bóng tối!"),
+                   dangerHint: "Có quái vật Razor & Brenner đánh lén trong bóng tối!"),
         ScumMapPOI(id: "shooting_range_c3", name: "Trường Bắn & Trại Săn (Shooting Range)", sector: "C3", gridX: 1.82, gridY: 1.76,
                    categories: [.sniperHunting, .policeEarlyGuns],
                    lootSummary: "Súng bắn tỉa Kar98 / Hunter 85 / M1 Garand, Ống ngắm xa, Nhiều đạn",
-                   dangerHint: "✅ KHÔNG CÓ ROBOT MECH — Đi lẻ kiếm súng ngắm cực sướng!"),
+                   dangerHint: "KHÔNG CÓ ROBOT MECH — Đi lẻ kiếm súng ngắm cực sướng!"),
         ScumMapPOI(id: "castle_b3", name: "Pháo Đài Cổ & Chòi Săn (Castle B3)", sector: "B3", gridX: 1.38, gridY: 2.25,
                    categories: [.sniperHunting],
                    lootSummary: "Súng săn, Cung tên, Ống ngắm, Quần áo ngụy trang rừng",
-                   dangerHint: "✅ Không Mech • View cao dễ quan sát"),
+                   dangerHint: "Không Mech • View cao dễ quan sát"),
         ScumMapPOI(id: "nuclear_c0", name: "Nhà Máy Điện Hạt Nhân (Nuclear C0)", sector: "C0", gridX: 4.62, gridY: 1.35,
                    categories: [.highTierSpecial],
                    lootSummary: "Thùng Uranium giá cực đắt, Đồ bảo hộ Hazmat, Súng hiếm",
-                   dangerHint: "☢️ PHÓNG XẠ CHẾT NGƯỜI — Bắt buộc mặc bộ Hazmat kín!")
+                   dangerHint: "PHÓNG XẠ CHẾT NGƯỜI — Bắt buộc mặc bộ Hazmat kín!")
     ]
 }
 
@@ -1520,9 +1520,9 @@ enum ScumArkControlPreset: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .arkBalanced: return "🦖 ARK Chuẩn"
-        case .fastPvP: return "⚡ PvP Nhanh"
-        case .precisionAim: return "🎯 Ngắm Chuẩn"
+        case .arkBalanced: return "ARK Chuẩn"
+        case .fastPvP: return "PvP Nhanh"
+        case .precisionAim: return "Ngắm Chuẩn"
         }
     }
 
@@ -1829,7 +1829,7 @@ final class ScumArkHudStore: ObservableObject {
             configuredSessionGame = gameTitle
             if gameTitle.localizedCaseInsensitiveContains("scum") {
                 isEnabled = true
-                showToast("✋ Chế độ Chạm Tay Gọn Nhẹ SCUM đã bật")
+                showToast("Chế độ Chạm Tay Gọn Nhẹ SCUM đã bật")
             }
         }
     }
@@ -1891,7 +1891,7 @@ final class ScumArkHudStore: ObservableObject {
         }
         releaseMovementAndCombatStates()
         refreshGyroState()
-        showToast(autoDetected ? "👆 Đã tự bật Chạm Kéo Đồ 1:1" : "👆 Chạm & Kéo đồ trực tiếp 1:1")
+        showToast(autoDetected ? "Đã tự bật Chạm Kéo Đồ 1:1" : "Chạm & Kéo đồ trực tiếp 1:1")
     }
 
     /// Closes an `F`-opened SCUM container by sending `Tab` while keeping HUD in `.fps` mode (zero desync!).
@@ -1911,14 +1911,14 @@ final class ScumArkHudStore: ObservableObject {
         headingCalibrated = true
         showHeadingSyncBar = false
         let dir = ScumLootIntelligenceDB.compassDirection(for: Int(norm.rounded()))
-        showToast("🧭 Đã khóa hướng nhìn: \(dir.arrow) \(dir.name) (\(Int(norm.rounded()))°)")
+        showToast("Đã khóa hướng nhìn: \(dir.arrow) \(dir.name) (\(Int(norm.rounded()))°)")
     }
 
     /// Holds Right Mouse Button for 2.2s in FPS to trigger SCUM's built-in Awareness/Focus compass at top of screen.
     func pulseInGameAwarenessCompass() {
         focusCompassWorkItem?.cancel()
         dispatcher.pressMouse(3)
-        showToast("👁 Đang giữ Chuột Phải 2s hiện La bàn SCUM trên đỉnh màn hình...")
+        showToast("Đang giữ Chuột Phải 2s hiện La bàn SCUM trên đỉnh màn hình...")
         let work = DispatchWorkItem { [weak self] in
             self?.dispatcher.releaseMouse(3)
         }
@@ -1930,11 +1930,11 @@ final class ScumArkHudStore: ObservableObject {
         let current = Int(estimatedHeadingDeg.rounded())
         let signedDelta = ((targetDegrees - current + 540) % 360) - 180
         if abs(signedDelta) <= 15 {
-            return (signedDelta, "⬆️ ĐÚNG HƯỚNG • CHẠY THẲNG!", true)
+            return (signedDelta, "ĐÚNG HƯỚNG • CHẠY THẲNG", true)
         } else if signedDelta < 0 {
-            return (signedDelta, "↩️ QUAY TRÁI \(abs(signedDelta))°", false)
+            return (signedDelta, "QUAY TRÁI \(abs(signedDelta))°", false)
         } else {
-            return (signedDelta, "↪️ QUAY PHẢI \(signedDelta)°", false)
+            return (signedDelta, "QUAY PHẢI \(signedDelta)°", false)
         }
     }
 
@@ -1958,27 +1958,27 @@ final class ScumArkHudStore: ObservableObject {
         isDrivingMode.toggle()
         overlayMode = .fps
         releaseAllInputs()
-        showToast(isDrivingMode ? "🚗 Chế độ Lái xe: BẬT" : "🏃 Chế độ Đi bộ FPS")
+        showToast(isDrivingMode ? "Chế độ Lái xe: BẬT" : "Chế độ Đi bộ FPS")
     }
 
     func toggleDirectFingerLoot() {
         settings.directFingerLoot.toggle()
         saveSettings()
         releaseInventoryStates()
-        showToast(settings.directFingerLoot ? "👆 Chạm Kéo trực tiếp 1:1" : "🖱 Chế độ Rê Chuột (Trackpad)")
+        showToast(settings.directFingerLoot ? "Chạm Kéo trực tiếp 1:1" : "Chế độ Rê Chuột (Trackpad)")
     }
 
     func cycleDirectTouchScale() {
         let current = settings.directTouchScale
         if abs(current - 1.0) < 0.05 {
             settings.directTouchScale = 1.50
-            showToast("🎯 Tỉ lệ chạm: 1.50x (Game 1080p / Stream 720p)")
+            showToast("Tỉ lệ chạm: 1.50x (Game 1080p / Stream 720p)")
         } else if abs(current - 1.50) < 0.05 {
             settings.directTouchScale = 1.25
-            showToast("🎯 Tỉ lệ chạm: 1.25x")
+            showToast("Tỉ lệ chạm: 1.25x")
         } else {
             settings.directTouchScale = 1.00
-            showToast("🎯 Tỉ lệ chạm: 1.00x (Chuẩn 1:1)")
+            showToast("Tỉ lệ chạm: 1.00x (Chuẩn 1:1)")
         }
         saveSettings()
     }
@@ -1993,7 +1993,7 @@ final class ScumArkHudStore: ObservableObject {
         releaseMovementAndCombatStates()
         refreshGyroState()
         if manual {
-            showToast(isInventoryMouseMode ? "👆 Chạm tay trực tiếp 1:1" : "Về chế độ FPS")
+            showToast(isInventoryMouseMode ? "Chạm tay trực tiếp 1:1" : "Về chế độ FPS")
         }
     }
 
@@ -2034,7 +2034,7 @@ final class ScumArkHudStore: ObservableObject {
             }
             releaseMovementAndCombatStates()
             refreshGyroState()
-            showToast("👆 Túi đồ — Chạm tay 1:1")
+            showToast("Túi đồ — Chạm tay 1:1")
         }
     }
 
@@ -2083,7 +2083,7 @@ final class ScumArkHudStore: ObservableObject {
             overlayMode = .map
             releaseMovementAndCombatStates()
             refreshGyroState()
-            showToast("🗺 Bản đồ — Chạm tay 1:1")
+            showToast("Bản đồ — Chạm tay 1:1")
         }
     }
 
@@ -2105,7 +2105,7 @@ final class ScumArkHudStore: ObservableObject {
             // Slam scroll wheel +6 notches to 100% Max Sprint first, then hold W cleanly.
             dispatcher.scrollWheel(notches: 6)
             dispatcher.pressKey(.w)
-            showToast("⚡ Khóa chạy nhanh tối đa: BẬT")
+            showToast("Khóa chạy nhanh tối đa: BẬT")
         } else {
             dispatcher.releaseKey(.w)
         }
@@ -2174,7 +2174,7 @@ final class ScumArkHudStore: ObservableObject {
         dragLockActive = active
         if active {
             dispatcher.pressMouse(1)
-            showToast("📌 Khóa Kéo: Chạm đích để thả đồ")
+            showToast("Khóa Kéo: Chạm đích để thả đồ")
         } else {
             dispatcher.releaseMouse(1)
         }
@@ -2210,7 +2210,7 @@ final class ScumArkHudStore: ObservableObject {
             stopAutoLockpick()
         } else {
             releaseMovementAndCombatStates()
-            showToast("🔓 Bảng Cậy Khóa Tự Động (Gold AI)")
+            showToast("Bảng Cậy Khóa Tự Động (Gold AI)")
         }
         refreshGyroState()
     }
@@ -2247,7 +2247,7 @@ final class ScumArkHudStore: ObservableObject {
         pinnedLootWaypoint = route
         showLootRadarSheet = false
         refreshGyroState()
-        showToast("🧭 Đã ghim: \(route.poi.name) (\(route.arrowSymbol) \(route.bearingDegrees)°)")
+        showToast("Đã ghim: \(route.poi.name) (\(route.arrowSymbol) \(route.bearingDegrees)°)")
     }
 
     func clearPinnedLootRoute() {
@@ -2353,7 +2353,7 @@ final class ScumArkHudStore: ObservableObject {
         lockpickVisionSensor.setEnabled(true, minSampleInterval: 0.018 * scale)
 
         if settings.autoLockpickMode == .semiAutoFeatherSniper {
-            autoLockpickStatus = "⚡ Đang nhấp F 13Hz — Trượt ngón tay chậm để dò tâm!"
+            autoLockpickStatus = "Đang nhấp F 13Hz — Trượt ngón tay chậm để dò tâm!"
             autoLockpickTask = Task { @MainActor [weak self] in
                 guard let self else { return }
                 while !Task.isCancelled && self.autoLockpickRunning {
@@ -2385,7 +2385,7 @@ final class ScumArkHudStore: ObservableObject {
             let rttSec = min(max(Double(livePingMsProvider()) / 1000.0, 0.055), 0.520)
 
             // Phase 0: Anchor bobby pin hard at -90° & sample 3 idle frames to calibrate live noise floor
-            autoLockpickStatus = "🔎 Pha 1: Chuẩn gốc -90° & lọc nhiễu môi trường..."
+            autoLockpickStatus = "Pha 1: Chuẩn gốc -90° & lọc nhiễu môi trường..."
             autoLockpickAngleDeg = -90
             autoLockpickRotationPct = 0
             lockpickVisionSensor.resetSamples()
@@ -2411,7 +2411,7 @@ final class ScumArkHudStore: ObservableObject {
 
             // Fallback if stream has not delivered CVPixelBuffers yet: smooth feather sweep
             if lockpickVisionSensor.latestSample() == nil {
-                autoLockpickStatus = "⚡ Quét mịn nhấp F toàn cung 180°..."
+                autoLockpickStatus = "Quét mịn nhấp F toàn cung 180°..."
                 for i in 0...36 {
                     lockpickMovePick(to: Int((Double(arc) * Double(i) / 36.0).rounded()), currentX: &currentX, displayArc: arc)
                     dispatcher.pressKey(.f)
@@ -2468,13 +2468,13 @@ final class ScumArkHudStore: ObservableObject {
             if cancelled { dispatcher.releaseKey(.f); return }
             if unlockedEarly {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-                stopAutoLockpick(statusMessage: "🏆 ĐÃ MỞ KHÓA THÀNH CÔNG!")
-                showToast("🏆 Đã cậy mở khóa thành công!")
+                stopAutoLockpick(statusMessage: "ĐÃ MỞ KHÓA THÀNH CÔNG!")
+                showToast("Đã cậy mở khóa thành công!")
                 return
             }
 
             // Re-zero against -90° left stop before precision parabolic refinement to guarantee 0px clamp drift
-            autoLockpickStatus = "🎯 Pha 2: Nội suy Parabol khóa tâm Vàng (< 0.4°)..."
+            autoLockpickStatus = "Pha 2: Nội suy Parabol khóa tâm Vàng (< 0.4°)..."
             lockpickReanchor(to: bestX, currentX: &currentX, displayArc: arc)
             frameHook?()
             guard await lockpickSleep(0.020, scale: scale) else { dispatcher.releaseKey(.f); return }
@@ -2532,14 +2532,14 @@ final class ScumArkHudStore: ObservableObject {
             if cancelled { dispatcher.releaseKey(.f); return }
             if unlockedEarly {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-                stopAutoLockpick(statusMessage: "🏆 ĐÃ MỞ KHÓA VÀNG THÀNH CÔNG!")
-                showToast("🏆 Đã cậy mở khóa thành công!")
+                stopAutoLockpick(statusMessage: "ĐÃ MỞ KHÓA VÀNG THÀNH CÔNG!")
+                showToast("Đã cậy mở khóa thành công!")
                 return
             }
 
             // Phase 3: Closed-Loop Micro-Fan Feather-Drive (tracks ±1..3px dynamically if sweet spot shifts!)
             lockpickMovePick(to: bestX, currentX: &currentX, displayArc: arc)
-            autoLockpickStatus = "🔥 Pha 3: Đẩy bung chốt Vàng tại \(autoLockpickAngleDeg)°!"
+            autoLockpickStatus = "Pha 3: Đẩy bung chốt Vàng tại \(autoLockpickAngleDeg)°!"
             UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
 
             let dither = [0, 1, -1, 2, -2, 0, 1, -1, 3, -3, 0]
@@ -2564,13 +2564,13 @@ final class ScumArkHudStore: ObservableObject {
             if cancelled { dispatcher.releaseKey(.f); return }
             if unlockedEarly {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-                stopAutoLockpick(statusMessage: "🏆 ĐÃ MỞ KHÓA VÀNG THÀNH CÔNG!")
-                showToast("🏆 Đã cậy mở khóa thành công!")
+                stopAutoLockpick(statusMessage: "ĐÃ MỞ KHÓA VÀNG THÀNH CÔNG!")
+                showToast("Đã cậy mở khóa thành công!")
                 return
             }
 
             if settings.autoLockpickRetryLoop {
-                autoLockpickStatus = "🔄 Đang quét lại tâm RNG mới (Lần \(attempt + 1))..."
+                autoLockpickStatus = "Đang quét lại tâm RNG mới (Lần \(attempt + 1))..."
                 guard await lockpickSleep(0.30, scale: scale) else { break }
             }
         } while !Task.isCancelled && autoLockpickRunning && settings.autoLockpickRetryLoop
@@ -2607,7 +2607,7 @@ final class ScumArkHudStore: ObservableObject {
         }
         invCtrlActive = true
         dispatcher.pressKey(.ctrl)
-        showToast("ℹ️ Đang hiện chi tiết súng/đồ (4s)")
+        showToast("Đang hiện chi tiết súng/đồ (4s)")
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.inspectInfoPulseWorkItem = nil
@@ -2641,7 +2641,7 @@ final class ScumArkHudStore: ObservableObject {
     func updateButtonPosition(_ id: ScumHudButtonID, normalized: ScumNormalizedPoint) {
         let clamped = ScumNormalizedPoint(
             x: min(max(normalized.x, 0.04), 0.96),
-            y: min(max(normalized.y, 0.14), 0.93)
+            y: min(max(normalized.y, 0.14), 0.96)
         )
         settings.customPositions[id.rawValue] = clamped
         saveSettings()
@@ -3933,7 +3933,7 @@ final class ScumArkTouchCanvasView: UIView {
                 return { [weak self] in
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     self?.store.dispatcher.tapKey(.h)
-                    self?.store.showToast("✋ Cất / Rút đồ trên tay (H)")
+                    self?.store.showToast("Cất / Rút đồ trên tay (H)")
                 }
             }
             let slotIndex = min(9, max(0, Int(((norm.x - 0.238) / 0.054).rounded(.down))))
@@ -3943,7 +3943,7 @@ final class ScumArkTouchCanvasView: UIView {
             return { [weak self] in
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 self?.store.dispatcher.tapKey(key)
-                self?.store.showToast("🔫 Ô vũ khí [\(label)]")
+                self?.store.showToast("Ô vũ khí [\(label)]")
             }
         }
         return nil
@@ -4214,8 +4214,8 @@ final class ScumArkTouchCanvasView: UIView {
                 syncFromStore()
 
             case .button(let id, _):
-                let releasedOutsideMap = id == .mapToggle && hitButton(at: touch.location(in: self)) != id
-                handleButtonUp(id, cancelled: cancelled || releasedOutsideMap)
+                let releasedOutsideShortcut = id.isBottomShortcut && hitButton(at: touch.location(in: self)) != id
+                handleButtonUp(id, cancelled: cancelled || releasedOutsideShortcut)
 
             case .drivingButton(let drvID):
                 handleDrivingButtonUp(drvID)
@@ -4593,7 +4593,7 @@ final class ScumArkTouchCanvasView: UIView {
                     self.store.dispatcher.releaseKey(.r)
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     self.store.dispatcher.tapCombo(modifier: .shift, key: .r)
-                    self.store.showToast("🔍 Kiểm tra đạn (Shift+R)")
+                    self.store.showToast("Kiểm tra đạn (Shift+R)")
                 }
                 reloadCheckWorkItem = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: work)
@@ -4610,7 +4610,7 @@ final class ScumArkTouchCanvasView: UIView {
                     self.crouchProneTriggered = true
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     self.store.dispatcher.tapKey(.x)
-                    self.store.showToast("🧎 Nằm sát đất (X)")
+                    self.store.showToast("Nằm sát đất (X)")
                 }
                 crouchProneWorkItem = work
                 DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: work)
@@ -4743,7 +4743,7 @@ final class ScumArkTouchCanvasView: UIView {
         case .exitVehicle:
             store.dispatcher.tapKey(.f)
             store.isDrivingMode = false
-            store.showToast("🏃 Đã xuống xe — Chế độ FPS")
+            store.showToast("Đã xuống xe — Chế độ FPS")
         case .cameraToggle:
             store.dispatcher.tapKey(.enter)
         }
@@ -5432,14 +5432,14 @@ struct ScumArkTouchHUDLayer: View {
 
     private var postInteractContainerBar: some View {
         HStack(spacing: 6) {
-            Text("📦 Mở Hòm/Xác?")
+            Text("Mở Hòm/Xác?")
                 .font(.system(size: 9.5, weight: .bold))
                 .foregroundStyle(.white)
 
             Button {
                 store.enterInventoryTouchWithoutKey(autoDetected: false)
             } label: {
-                Text("👆 Chạm Kéo Đồ")
+                Text("Chạm Kéo Đồ")
                     .font(.system(size: 9.5, weight: .heavy))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 8)
@@ -5451,7 +5451,7 @@ struct ScumArkTouchHUDLayer: View {
             Button {
                 store.closeContainerWhileStayingInFps()
             } label: {
-                Text("✕ Đóng Hòm")
+                Text("Đóng Hòm")
                     .font(.system(size: 9.5, weight: .bold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 8)
@@ -5495,8 +5495,8 @@ struct ScumArkTouchHUDLayer: View {
             : .yellow
         let strokeColor: Color = (store.headingCalibrated && turn.onTrack) ? .green : Color.cyan.opacity(0.80)
         let syncTitle = store.headingCalibrated
-            ? "🧭\(Int(store.estimatedHeadingDeg.rounded()))°"
-            : "🧭 Chuẩn hướng"
+            ? "\(Int(store.estimatedHeadingDeg.rounded()))°"
+            : "Chuẩn hướng"
 
         return HStack(spacing: 5) {
             Button {
@@ -5552,19 +5552,19 @@ struct ScumArkTouchHUDLayer: View {
                 .font(.system(size: 8.5, weight: .bold))
                 .foregroundStyle(.cyan)
 
-            headingQuickChip("⬆️B", degrees: 0)
-            headingQuickChip("↗️ĐB", degrees: 45)
-            headingQuickChip("➡️Đ", degrees: 90)
-            headingQuickChip("↘️ĐN", degrees: 135)
-            headingQuickChip("⬇️N", degrees: 180)
-            headingQuickChip("↙️TN", degrees: 225)
-            headingQuickChip("⬅️T", degrees: 270)
-            headingQuickChip("↖️TB", degrees: 315)
+            headingQuickChip("B", degrees: 0)
+            headingQuickChip("ĐB", degrees: 45)
+            headingQuickChip("Đ", degrees: 90)
+            headingQuickChip("ĐN", degrees: 135)
+            headingQuickChip("N", degrees: 180)
+            headingQuickChip("TN", degrees: 225)
+            headingQuickChip("T", degrees: 270)
+            headingQuickChip("TB", degrees: 315)
 
             Button {
                 store.pulseInGameAwarenessCompass()
             } label: {
-                Text("👁 La bàn")
+                Text("La bàn")
                     .font(.system(size: 8.5, weight: .bold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 6)
@@ -5602,7 +5602,7 @@ struct ScumArkTouchHUDLayer: View {
         HStack(spacing: compact ? 2.5 : 3.5) {
             switch store.overlayMode {
             case .inventory:
-                hudPill(title: "✕ Đóng Túi", icon: "xmark", tint: .red, emphasized: true) {
+                hudPill(title: "Đóng Túi", icon: "xmark", tint: .red, emphasized: true) {
                     store.closeOverlayWithKey(.tab)
                 }
                 hudPill(title: "Máu", icon: "heart.text.square", tint: .pink, emphasized: true) {
@@ -5611,27 +5611,27 @@ struct ScumArkTouchHUDLayer: View {
                 hudPill(title: compact ? "" : "Soi Nhà", icon: "building.2.fill", tint: .cyan, emphasized: true) {
                     store.openLootRadar(tab: 1)
                 }
-                hudPill(title: compact ? "Đã Đóng" : "🏃 Đã Đóng", icon: "figure.run", tint: .green, emphasized: true) {
+                hudPill(title: "Đã Đóng", icon: "figure.run", tint: .green, emphasized: true) {
                     store.returnToFpsWithoutKey()
                 }
                 hudPill(title: "Esc", icon: "escape", tint: .white) {
                     store.closeOverlayWithKey(.escape)
                 }
             case .health:
-                hudPill(title: "✕ Đóng Máu", icon: "xmark", tint: .red, emphasized: true) {
+                hudPill(title: "Đóng Máu", icon: "xmark", tint: .red, emphasized: true) {
                     store.closeOverlayWithKey(.tab)
                 }
                 hudPill(title: "Túi", icon: "backpack.fill", tint: .orange, emphasized: true) {
                     store.triggerInventoryTab(ignoreDebounce: true)
                 }
-                hudPill(title: compact ? "Đã Đóng" : "🏃 Đã Đóng", icon: "figure.run", tint: .green, emphasized: true) {
+                hudPill(title: "Đã Đóng", icon: "figure.run", tint: .green, emphasized: true) {
                     store.returnToFpsWithoutKey()
                 }
                 hudPill(title: "Esc", icon: "escape", tint: .white) {
                     store.closeOverlayWithKey(.escape)
                 }
             case .map:
-                hudPill(title: "✕ Đóng Map", icon: "xmark", tint: .orange, emphasized: true) {
+                hudPill(title: "Đóng Map", icon: "xmark", tint: .orange, emphasized: true) {
                     store.closeOverlayWithKey(.m)
                 }
                 hudPill(
@@ -5643,7 +5643,7 @@ struct ScumArkTouchHUDLayer: View {
                 ) {
                     store.openLootRadar(tab: 0)
                 }
-                hudPill(title: compact ? "Đã Đóng" : "🏃 Đã Đóng", icon: "figure.run", tint: .green, emphasized: true) {
+                hudPill(title: "Đã Đóng", icon: "figure.run", tint: .green, emphasized: true) {
                     store.returnToFpsWithoutKey()
                 }
                 hudPill(title: "Esc", icon: "escape", tint: .white) {
@@ -5801,26 +5801,26 @@ struct ScumArkTouchHUDLayer: View {
 
     private var extraDrawerPrimaryRow: some View {
         HStack(spacing: 5) {
-            extraKeyChip(store.isDrivingMode ? "🏃 Đi bộ" : "🚗 Lái xe", sub: "", tint: .mint) {
+            extraKeyChip(store.isDrivingMode ? "Đi bộ" : "Lái xe", sub: "", tint: .mint) {
                 store.showExtraDrawer = false
                 store.toggleDrivingMode()
             }
-            extraKeyChip("🗺 Bản đồ", sub: "M", tint: .cyan) {
+            extraKeyChip("Bản đồ", sub: "M", tint: .cyan) {
                 store.showExtraDrawer = false
                 store.triggerMapToggle(ignoreDebounce: true)
             }
-            extraKeyChip("💊 Máu", sub: "⇧Q", tint: .pink) {
+            extraKeyChip("Máu", sub: "Shift+Q", tint: .pink) {
                 store.showExtraDrawer = false
                 store.triggerHealthOverlay(ignoreDebounce: true)
             }
-            extraKeyChip("💬 Chat", sub: "Việt→Anh", tint: .green) {
+            extraKeyChip("Chat", sub: "Việt→Anh", tint: .green) {
                 openChatFromBar()
             }
-            extraKeyChip("👁 1P/3P", sub: "Góc nhìn", tint: .yellow) {
+            extraKeyChip("1P/3P", sub: "Góc nhìn", tint: .yellow) {
                 store.dispatcher.tapKey(.enter)
                 store.showExtraDrawer = false
             }
-            extraKeyChip("⚔️ Thủ thế", sub: "V", tint: .orange) {
+            extraKeyChip("Thủ thế", sub: "V", tint: .orange) {
                 store.dispatcher.tapKey(.v)
                 store.showExtraDrawer = false
             }
@@ -5829,27 +5829,27 @@ struct ScumArkTouchHUDLayer: View {
 
     private var extraDrawerSecondaryRow: some View {
         HStack(spacing: 5) {
-            extraKeyChip(store.micActive ? "🎙 Mic BẬT" : "🎙 Mic", sub: "B", tint: store.micActive ? .green : .white) {
+            extraKeyChip(store.micActive ? "Mic BẬT" : "Mic", sub: "B", tint: store.micActive ? .green : .white) {
                 store.toggleMic()
                 store.showExtraDrawer = false
             }
-            extraKeyChip("🔍 Đạn", sub: "⇧R", tint: .cyan) {
+            extraKeyChip("Đạn", sub: "Shift+R", tint: .cyan) {
                 store.dispatcher.tapCombo(modifier: .shift, key: .r)
                 store.showExtraDrawer = false
             }
-            extraKeyChip("🔧 Kẹt đạn", sub: "⌃R", tint: .orange) {
+            extraKeyChip("Kẹt đạn", sub: "Ctrl+R", tint: .orange) {
                 store.dispatcher.tapCombo(modifier: .ctrl, key: .r)
                 store.showExtraDrawer = false
             }
-            extraKeyChip("🔦 Đèn/Cất", sub: "H", tint: .yellow) {
+            extraKeyChip("Đèn/Cất", sub: "H", tint: .yellow) {
                 store.dispatcher.tapKey(.h)
                 store.showExtraDrawer = false
             }
-            extraKeyChip("🥽 Đêm", sub: "N", tint: .green) {
+            extraKeyChip("Đêm", sub: "N", tint: .green) {
                 store.dispatcher.tapKey(.n)
                 store.showExtraDrawer = false
             }
-            extraKeyChip("✋ Thả đồ", sub: "G", tint: .red) {
+            extraKeyChip("Thả đồ", sub: "G", tint: .red) {
                 store.dispatcher.tapKey(.g)
                 store.showExtraDrawer = false
             }
@@ -5858,18 +5858,18 @@ struct ScumArkTouchHUDLayer: View {
 
     private var extraDrawerSystemRow: some View {
         HStack(spacing: 5) {
-            extraKeyChip(store.showStreamSystemChrome ? "Ẩn FPS/Ping" : "📊 FPS/Ping", sub: "", tint: .cyan) {
+            extraKeyChip(store.showStreamSystemChrome ? "Ẩn FPS/Ping" : "FPS/Ping", sub: "", tint: .cyan) {
                 store.showStreamSystemChrome.toggle()
                 store.showExtraDrawer = false
             }
-            extraKeyChip("⚙️ Cài đặt", sub: "HUD", tint: .green) {
+            extraKeyChip("Cài đặt", sub: "HUD", tint: .green) {
                 openSettingsFromBar()
             }
-            extraKeyChip("🎛 Stream", sub: "Thoát/Độ nét", tint: .orange) {
+            extraKeyChip("Stream", sub: "Thoát/Độ nét", tint: .orange) {
                 store.showExtraDrawer = false
                 store.onOpenStreamMenu?()
             }
-            extraKeyChip("⚡ Hạ Ping", sub: "Nối lại", tint: .mint) {
+            extraKeyChip("Hạ Ping", sub: "Nối lại", tint: .mint) {
                 store.showExtraDrawer = false
                 onReconnectDirect?()
             }
@@ -5906,13 +5906,13 @@ struct ScumArkTouchHUDLayer: View {
 
     private var mapBottomDockRow: some View {
         HStack(spacing: 4) {
-            dockActionBtn("✕ Đóng Map", width: 64, height: 26, bg: Color.orange.opacity(0.72), stroke: .orange) {
+            dockActionBtn("Đóng Map", width: 62, height: 26, bg: Color.orange.opacity(0.72), stroke: .orange) {
                 store.closeOverlayWithKey(.m)
             }
-            dockActionBtn("🧭 Tìm Đồ Gần Nhất", width: 102, height: 26, bg: Color.green.opacity(0.45), stroke: .green) {
+            dockActionBtn("Tìm Đồ Gần Nhất", width: 96, height: 26, bg: Color.green.opacity(0.45), stroke: .green) {
                 store.openLootRadar(tab: 0)
             }
-            dockActionBtn("🏃 Đã Đóng", width: 58, height: 26, bg: Color.green.opacity(0.38), stroke: .green) {
+            dockActionBtn("Đã Đóng", width: 54, height: 26, bg: Color.green.opacity(0.38), stroke: .green) {
                 store.returnToFpsWithoutKey()
             }
             dockActionBtn("Esc", width: 34, height: 26, bg: Color.black.opacity(0.55), stroke: Color.white.opacity(0.30)) {
@@ -5927,22 +5927,22 @@ struct ScumArkTouchHUDLayer: View {
 
     private var lootBottomMainRow: some View {
         let isHealth = (store.overlayMode == .health)
-        let medLabel = isHealth ? "🎒Túi" : "💊Máu"
+        let medLabel = isHealth ? "Túi" : "Máu"
         let medBg = isHealth ? Color.orange.opacity(0.44) : Color.pink.opacity(0.38)
         let medStroke: Color = isHealth ? .orange : .pink
         let inspectActive = store.invCtrlActive
 
         return HStack(spacing: 2.5) {
-            dockActionBtn("✕ Đóng", width: 44, height: 25, bg: Color.red.opacity(0.72), stroke: .red) {
+            dockActionBtn("Đóng", width: 40, height: 25, bg: Color.red.opacity(0.72), stroke: .red) {
                 store.closeOverlayWithKey(.tab)
             }
-            dockActionBtn("🏃FPS", width: 36, height: 25, bg: Color.green.opacity(0.42), stroke: .green) {
+            dockActionBtn("FPS", width: 32, height: 25, bg: Color.green.opacity(0.42), stroke: .green) {
                 store.returnToFpsWithoutKey()
             }
-            dockActionBtn("⚡x2", width: 28, height: 25, bg: Color.black.opacity(0.52), stroke: Color.green.opacity(0.70)) {
+            dockActionBtn("x2", width: 26, height: 25, bg: Color.black.opacity(0.52), stroke: Color.green.opacity(0.70)) {
                 store.dispatcher.doubleTapMouse(1)
             }
-            dockActionBtn("🖐Tay", width: 34, height: 25, bg: Color.black.opacity(0.52), stroke: Color.cyan.opacity(0.75)) {
+            dockActionBtn("Tay", width: 32, height: 25, bg: Color.black.opacity(0.52), stroke: Color.cyan.opacity(0.75)) {
                 store.dispatcher.tapMouse(3)
             }
             dockActionBtn("↻90°", width: 30, height: 25, bg: Color.black.opacity(0.52), stroke: Color.white.opacity(0.30)) {
@@ -5956,11 +5956,11 @@ struct ScumArkTouchHUDLayer: View {
                     store.triggerHealthOverlay(ignoreDebounce: true)
                 }
             }
-            dockActionBtn("🏠Soi", width: 32, height: 25, bg: Color.cyan.opacity(0.30), stroke: .cyan) {
+            dockActionBtn("Soi", width: 30, height: 25, bg: Color.cyan.opacity(0.30), stroke: .cyan) {
                 store.openLootRadar(tab: 1)
             }
             dockActionBtn(
-                "ℹ️Xem",
+                "Xem",
                 width: 34,
                 height: 25,
                 bg: inspectActive ? Color.cyan.opacity(0.75) : Color.blue.opacity(0.42),
@@ -5982,7 +5982,7 @@ struct ScumArkTouchHUDLayer: View {
         return Button {
             store.toggleLockpickPanel()
         } label: {
-            Text(running ? "🔥CẬY" : "🔓Cậy")
+            Text(running ? "DỪNG" : "Cậy")
                 .font(.system(size: 9, weight: .bold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -6012,7 +6012,7 @@ struct ScumArkTouchHUDLayer: View {
             }
 
             ZStack {
-                Text(store.lockpickHoldingF ? "GIỮ F" : "🔓Giữ F")
+                Text(store.lockpickHoldingF ? "GIỮ F" : "Giữ F")
                     .font(.system(size: 8.5, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 46, height: 23)
@@ -6027,8 +6027,8 @@ struct ScumArkTouchHUDLayer: View {
             }
 
             dockActionBtn(
-                "📌",
-                width: 26,
+                "Ghim",
+                width: 34,
                 height: 23,
                 bg: store.dragLockActive ? Color.orange.opacity(0.72) : Color.black.opacity(0.50),
                 stroke: Color.white.opacity(0.24)
@@ -6095,7 +6095,7 @@ struct ScumArkTouchHUDLayer: View {
 
     private var layoutEditBottomBar: some View {
         HStack(spacing: 12) {
-            Text("🖐 Kéo từng nút tới vị trí ưng ý")
+            Text("Kéo từng nút tới vị trí ưng ý")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
 
@@ -6222,7 +6222,7 @@ private struct ScumAutoLockpickOverlay: View {
                             store.startAutoLockpick()
                         }
                     } label: {
-                        Text(mode == .aiGoldSolver ? "🤖 AI Vàng" : "⚡ Nhấp F+0.2x")
+                        Text(mode == .aiGoldSolver ? "AI Vàng" : "Nhấp F+0.2x")
                             .font(.system(size: 9.5, weight: .bold))
                             .foregroundStyle(store.settings.autoLockpickMode == mode ? .black : .white)
                             .padding(.horizontal, 8)
@@ -6323,7 +6323,7 @@ private struct ScumAutoLockpickOverlay: View {
 
 private struct ScumLootRadarOverlay: View {
     @ObservedObject var store: ScumArkHudStore
-    @State private var buildingFilter: Int = 0 // 0 = All, 1 = Worth Entering (4-5⭐️), 2 = Skip / Situational (1-3⭐️)
+    @State private var buildingFilter: Int = 0 // 0 = All, 1 = Worth Entering (4-5), 2 = Skip / Situational (1-3)
 
     private var rankedRoutes: [ScumLootRouteResult] {
         ScumLootIntelligenceDB.nearestPOIs(
@@ -6353,8 +6353,8 @@ private struct ScumLootRadarOverlay: View {
             VStack(spacing: 8) {
                 // Top Header: Mode Switcher + Quick Game Map (M) + Close
                 HStack(spacing: 6) {
-                    tabButton(title: "🧭 Cần Gì → Chỉ Chỗ Gần Nhất", tag: 0)
-                    tabButton(title: "🏠 Soi Nhà Trước Khi Vào", tag: 1)
+                    tabButton(title: "Cần Gì → Chỉ Chỗ Gần Nhất", tag: 0)
+                    tabButton(title: "Soi Nhà Trước Khi Vào", tag: 1)
 
                     Spacer(minLength: 4)
 
@@ -6447,18 +6447,18 @@ private struct ScumLootRadarOverlay: View {
     private var radarHeadingSyncStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                Text("🧭 Mũi tên bạn trên Map(M):")
+                Text("Mũi tên bạn trên Map(M):")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.cyan)
 
-                radarHeadingChip("⬆️B", degrees: 0)
-                radarHeadingChip("↗️ĐB", degrees: 45)
-                radarHeadingChip("➡️Đ", degrees: 90)
-                radarHeadingChip("↘️ĐN", degrees: 135)
-                radarHeadingChip("⬇️N", degrees: 180)
-                radarHeadingChip("↙️TN", degrees: 225)
-                radarHeadingChip("⬅️T", degrees: 270)
-                radarHeadingChip("↖️TB", degrees: 315)
+                radarHeadingChip("B", degrees: 0)
+                radarHeadingChip("ĐB", degrees: 45)
+                radarHeadingChip("Đ", degrees: 90)
+                radarHeadingChip("ĐN", degrees: 135)
+                radarHeadingChip("N", degrees: 180)
+                radarHeadingChip("TN", degrees: 225)
+                radarHeadingChip("T", degrees: 270)
+                radarHeadingChip("TB", degrees: 315)
             }
         }
     }
@@ -6516,7 +6516,7 @@ private struct ScumLootRadarOverlay: View {
     private func sectorGridPanel(primarySector: String?, secondarySectors: Set<String>) -> some View {
         VStack(spacing: 3) {
             HStack(spacing: 4) {
-                Text("📍 Ô của bạn: \(store.settings.currentMapSector)")
+                Text("Ô của bạn: \(store.settings.currentMapSector)")
                     .font(.system(size: 10, weight: .heavy))
                     .foregroundStyle(.cyan)
                 Spacer(minLength: 0)
@@ -6541,7 +6541,7 @@ private struct ScumLootRadarOverlay: View {
                 sectorRouteVectorOverlay(primarySector: primarySector)
             }
 
-            Text("Chạm ô hiện tại của bạn trên Map\n📍 Bạn ──➤ 🎯 Đích gần nhất")
+            Text("Chạm ô hiện tại của bạn trên Map\nBẠN -> ĐÍCH gần nhất")
                 .font(.system(size: 8, weight: .medium))
                 .foregroundStyle(.white.opacity(0.68))
                 .multilineTextAlignment(.center)
@@ -6645,7 +6645,8 @@ private struct ScumLootRadarOverlay: View {
                         .foregroundStyle(.white)
                     if !marker.isEmpty {
                         Text(marker)
-                            .font(.system(size: 7))
+                            .font(.system(size: 6.5, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.92))
                     }
                 }
             }
@@ -6662,9 +6663,9 @@ private struct ScumLootRadarOverlay: View {
     }
 
     private func sectorCellMarker(isPlayer: Bool, isBest: Bool) -> String {
-        if isPlayer && isBest { return "📍🎯" }
-        if isPlayer { return "📍" }
-        if isBest { return "🎯" }
+        if isPlayer && isBest { return "ĐÂY" }
+        if isPlayer { return "BẠN" }
+        if isBest { return "ĐÍCH" }
         return ""
     }
 
@@ -6722,7 +6723,7 @@ private struct ScumLootRadarOverlay: View {
                 .font(.system(size: 9.5, weight: .heavy).monospacedDigit())
                 .foregroundStyle(.yellow)
 
-            Text("📦 Có gì: \(route.poi.lootSummary)")
+            Text("Có gì: \(route.poi.lootSummary)")
                 .font(.system(size: 9, weight: .medium))
                 .foregroundStyle(.white.opacity(0.92))
 
@@ -6736,7 +6737,7 @@ private struct ScumLootRadarOverlay: View {
     }
 
     private func pinRouteButton(route: ScumLootRouteResult, isPinned: Bool) -> some View {
-        let label = isPinned ? "✓ Đã ghim" : "📌 Ghim hướng"
+        let label = isPinned ? "Đã ghim" : "Ghim hướng"
         let fg: Color = isPinned ? .black : .white
         let bg: Color = isPinned ? .yellow : Color.green.opacity(0.45)
 
@@ -6761,7 +6762,7 @@ private struct ScumLootRadarOverlay: View {
     private func formattedRouteGuidance(_ route: ScumLootRouteResult) -> String {
         let km = String(format: "%.1f", route.distanceKm)
         if route.distanceKm < 0.45 {
-            return "📍 NGAY TRONG Ô \(route.poi.sector) CỦA BẠN (cách ~\(km) km)"
+            return "NGAY TRONG Ô \(route.poi.sector) CỦA BẠN (cách ~\(km) km)"
         }
         if store.headingCalibrated {
             let turn = store.turnGuidance(toward: route.bearingDegrees)
@@ -6771,7 +6772,13 @@ private struct ScumLootRadarOverlay: View {
     }
 
     private func dangerHintColor(_ hint: String) -> Color {
-        if hint.contains("⚠️") || hint.contains("☢️") || hint.contains("☠️") {
+        if hint.contains("CÓ ROBOT MECH")
+            || hint.contains("ĐÔNG ROBOT MECH")
+            || hint.contains("Có Robot Mech")
+            || hint.contains("Có Mech")
+            || hint.contains("PHÓNG XẠ")
+            || hint.contains("phóng xạ")
+            || hint.contains("Razor") {
             return .orange
         }
         return .mint
@@ -6783,12 +6790,12 @@ private struct ScumLootRadarOverlay: View {
         VStack(spacing: 6) {
             HStack(spacing: 6) {
                 filterChip(title: "Tất cả (9)", tag: 0, tint: .white)
-                filterChip(title: "⭐️ Đáng vào ngay (5)", tag: 1, tint: .green)
-                filterChip(title: "❌ Nên bỏ qua (4)", tag: 2, tint: .red)
+                filterChip(title: "Đáng vào ngay (5)", tag: 1, tint: .green)
+                filterChip(title: "Nên bỏ qua (4)", tag: 2, tint: .red)
 
                 Spacer(minLength: 4)
 
-                Text("💡 Sát tường bấm Tab quét đồ sát vách!")
+                Text("Sát tường bấm Tab quét đồ sát vách!")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(.cyan)
                     .lineLimit(1)
@@ -6813,7 +6820,7 @@ private struct ScumLootRadarOverlay: View {
 
         return VStack(alignment: .leading, spacing: 3.5) {
             HStack(spacing: 6) {
-                Text("\(item.icon) \(item.name)")
+                Text(item.name)
                     .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
@@ -6828,11 +6835,11 @@ private struct ScumLootRadarOverlay: View {
                     .background(badgeBg, in: Capsule())
             }
 
-            Text("👁 Nhìn từ ngoài: \(item.exteriorCue)")
+            Text("Nhìn từ ngoài: \(item.exteriorCue)")
                 .font(.system(size: 9, weight: .medium))
                 .foregroundStyle(.cyan.opacity(0.95))
 
-            Text("📦 Đồ bên trong: \(item.lootItems)")
+            Text("Đồ bên trong: \(item.lootItems)")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.94))
 
@@ -6845,7 +6852,7 @@ private struct ScumLootRadarOverlay: View {
 
     private func buildingCardFooter(item: ScumBuildingLootGuide, noteColor: Color) -> some View {
         HStack(spacing: 6) {
-            Text("💡 \(item.dangerNote)")
+            Text("\(item.dangerNote)")
                 .font(.system(size: 8.5, weight: .medium))
                 .foregroundStyle(noteColor)
 
@@ -6856,7 +6863,7 @@ private struct ScumLootRadarOverlay: View {
                     store.showLootRadarSheet = false
                     store.toggleLockpickPanel()
                 } label: {
-                    Text("🔓 Auto Cậy")
+                    Text("Auto Cậy")
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(.black)
                         .padding(.horizontal, 7)
@@ -6872,7 +6879,7 @@ private struct ScumLootRadarOverlay: View {
                     store.saveSettings()
                     store.lootRadarTab = 0
                 } label: {
-                    Text("🧭 Tìm gần nhất")
+                    Text("Tìm gần nhất")
                         .font(.system(size: 8.5, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 8)
@@ -6934,10 +6941,10 @@ private struct ScumQuickChatOverlay: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
                     HStack(spacing: 4) {
-                        chatModePill(title: "💬 Chat (Việt→Anh)", selected: !directInputMode) {
+                        chatModePill(title: "Chat (Việt→Anh)", selected: !directInputMode) {
                             directInputMode = false
                         }
-                        chatModePill(title: "⌨️ Gõ trực tiếp", selected: directInputMode) {
+                        chatModePill(title: "Gõ trực tiếp", selected: directInputMode) {
                             directInputMode = true
                         }
                     }
@@ -6980,7 +6987,7 @@ private struct ScumQuickChatOverlay: View {
                     }
                 } else {
                     HStack(spacing: 6) {
-                        directKeyBtn("⌫ Xóa") { store.dispatcher.tapKey(.backspace) }
+                        directKeyBtn("Xóa") { store.dispatcher.tapKey(.backspace) }
                         directKeyBtn("Xóa hết") { store.dispatcher.clearFocusedInput() }
                         directKeyBtn("↵ Enter") { store.dispatcher.tapKey(.enter) }
                         directKeyBtn("Tab") { store.dispatcher.tapKey(.tab) }
@@ -7101,11 +7108,11 @@ private struct ScumHudSettingsOverlay: View {
     var onApplyLowLatencyPreset: (() -> Void)? = nil
 
     private let tabItems: [(Int, String)] = [
-        (0, "🎯 Camera ARK"),
-        (1, "🕹 Điều khiển"),
-        (2, "🎒 Túi đồ 1:1"),
-        (3, "🎨 Giao diện"),
-        (4, "🔓 Khóa & Mạng")
+        (0, "Camera ARK"),
+        (1, "Điều khiển"),
+        (2, "Túi đồ 1:1"),
+        (3, "Giao diện"),
+        (4, "Khóa & Mạng")
     ]
 
     var body: some View {
@@ -7240,7 +7247,7 @@ private struct ScumHudSettingsOverlay: View {
             settingsCard {
                 sliderRow("Tốc độ xoay ngang (X)", value: $store.settings.fpsSensitivity, range: 0.5...5.0, format: "%.2fx")
                 sliderRow("Tỉ lệ xoay dọc (Y/X • chống chúi đất)", value: $store.settings.verticalLookRatio, range: 0.25...1.00, format: "%.0f%%", multiplier: 100)
-                Toggle("🌀 Quán tính trượt mượt kiểu ARK Mobile", isOn: $store.settings.arkCameraInertia)
+                Toggle("Quán tính trượt mượt kiểu ARK Mobile", isOn: $store.settings.arkCameraInertia)
                 if store.settings.arkCameraInertia {
                     sliderRow("Độ trượt quán tính ARK", value: $store.settings.arkInertiaStrength, range: 0.2...1.5, format: "%.2fx")
                 }
@@ -7283,7 +7290,7 @@ private struct ScumHudSettingsOverlay: View {
             settingsCard {
                 sliderRow("Vùng chạm Joystick bên trái", value: $store.settings.leftStickZoneWidth, range: 0.25...0.50, format: "%.0f%%", multiplier: 100)
                 Toggle("Joystick nổi kiểu ARK (chạm đâu chạy đó bên trái)", isOn: $store.settings.floatingLeftStick)
-                Toggle("⚡ Đẩy cần tự cuộn chạy nhanh tối đa (Chuẩn SCUM)", isOn: $store.settings.joystickAutoSprint)
+                Toggle("Đẩy cần tự cuộn chạy nhanh tối đa (Chuẩn SCUM)", isOn: $store.settings.joystickAutoSprint)
             }
 
             settingsCard {
@@ -7300,12 +7307,12 @@ private struct ScumHudSettingsOverlay: View {
     private var inventoryTouchSection: some View {
         VStack(spacing: 8) {
             settingsCard {
-                Toggle("👆 Chạm & Kéo thả đồ trực tiếp bằng tay (1:1)", isOn: $store.settings.directFingerLoot)
+                Toggle("Chạm & Kéo thả đồ trực tiếp bằng tay (1:1)", isOn: $store.settings.directFingerLoot)
                 if store.settings.directFingerLoot {
                     sliderRow("Chuẩn tỉ lệ chạm trực tiếp (1:1 / 1.5x)", value: $store.settings.directTouchScale, range: 0.75...1.75, format: "%.2fx")
                 }
                 Toggle("Tự bật Chạm Tay 1:1 khi mở Túi đồ / Bản đồ", isOn: $store.settings.autoMouseOnTab)
-                Toggle("👁 Tự về FPS khi đóng Túi đồ trong game", isOn: $store.settings.autoExitInventoryVision)
+                Toggle("Tự về FPS khi đóng Túi đồ trong game", isOn: $store.settings.autoExitInventoryVision)
             }
 
             settingsCard {
@@ -7350,8 +7357,8 @@ private struct ScumHudSettingsOverlay: View {
             }
 
             settingsCard {
-                Toggle("✨ Giao diện Chạm Tay Tối Giản ARK (6 nút gọn cạnh phải)", isOn: $store.settings.cleanMinimalHud)
-                Toggle("📱 Full màn hình chừa Tai Thỏ (Chuẩn iPhone 12 Pro)", isOn: $store.settings.notchSafeFullScreen)
+                Toggle("Giao diện Chạm Tay Tối Giản ARK (6 nút phải + Túi/Map)", isOn: $store.settings.cleanMinimalHud)
+                Toggle("Full màn hình chừa Tai Thỏ (Chuẩn iPhone 12 Pro)", isOn: $store.settings.notchSafeFullScreen)
                 if let onToggleStretchToFill {
                     Toggle("Phóng đầy khung hình video (bỏ viền đen trên/dưới)", isOn: Binding(
                         get: { stretchToFill },
@@ -7417,7 +7424,7 @@ private struct ScumHudSettingsOverlay: View {
                             Button {
                                 store.settings.autoLockpickMode = mode
                             } label: {
-                                Text(mode == .aiGoldSolver ? "🤖 AI Khóa Vàng" : "⚡ Nhấp F + 0.2x")
+                                Text(mode == .aiGoldSolver ? "AI Khóa Vàng" : "Nhấp F + 0.2x")
                                     .font(.system(size: 10.5, weight: .bold))
                                     .foregroundStyle(selected ? .black : .white.opacity(0.88))
                                     .frame(maxWidth: .infinity)
